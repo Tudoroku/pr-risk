@@ -8,7 +8,7 @@ The product uses deterministic heuristics for local and CI workflows.
 
 ## Release History and Roadmap
 
-The current release is `v0.7.0`. The benchmark baseline is commit `0e507517`.
+The current release is `v0.8.0`.
 
 - `v0.1.0` = file-path risk classification
 - `v0.2.0` = diff-size/churn-aware analysis + JSON output
@@ -17,14 +17,14 @@ The current release is `v0.7.0`. The benchmark baseline is commit `0e507517`.
 - `v0.5.0` = execution-aware risk scoring
 - `v0.6.0` = Docker execution for configured build/test checks, with local execution as the default
 - `v0.7.0` = Markdown reporting, CI mode and fail thresholds, and GitHub Actions and GitLab CI guides
+- `v0.8.0` = configurable team risk weights, thresholds, and source-file score limit
 
 Planned:
 
-- `v0.8.0` (next milestone) = configurable team policies
-- `v0.9.0` = LLM evidence summaries
+- `v0.9.0` (next milestone) = LLM Evidence Summaries
 - `v1.0.0` = polished CLI/CI/PR risk product
 
-For `v0.8.0`, changes to risk weights, thresholds, `.pr-risk.toml` parsing and validation, and CLI integration are explicitly permitted where needed for configurable team policies. Preserve deterministic scoring and the `v0.7.0` behavior when no team policy is configured. Keep unrelated scoring and recommendation policy changes out of scope.
+Team policies in `.pr-risk.toml` apply to every analysis. Omitted settings use the v0.7.0 scoring defaults. Keep policy validation independent of execution settings when those settings are inactive. Text, JSON, Markdown, and CI use the same risk result.
 
 ## Architecture
 
@@ -36,11 +36,11 @@ Keep code simple and modular:
 - `patch.py`: file-aware patch-line extraction only
 - `cmake_analysis.py`: heuristic CMake patch signal detection only
 - `api_change.py`: heuristic API-like header patch signal detection only
-- `risk.py`: deterministic risk scoring only
+- `risk.py`: deterministic risk scoring and immutable risk policy types and defaults
 - `recommendation.py`: merge/review recommendation policy only
 - `runner.py`: local command execution, execution-check sequencing, and executor dispatch only
 - `docker_runner.py`: Docker command execution and result capture only
-- `config.py`: `.pr-risk.toml` loading, validation, and defaults only
+- `config.py`: `.pr-risk.toml` loading, validation, and execution defaults
 - `report.py`: terminal/text report output only
 - `markdown_report.py`: Markdown report rendering only
 - `docs/`: [GitHub Actions](docs/github-actions.md) and [GitLab CI](docs/gitlab-ci.md) usage guides
@@ -64,7 +64,7 @@ Important boundary:
 - Keep analysis and risk scoring deterministic. Treat patch signals as heuristics and avoid claiming ABI analysis or proof of breaking changes.
 - Add or update tests for every behavior change.
 - Do not rewrite unrelated files.
-- Do not change risk or execution scoring outside the `v0.8.0` team-policy scope unless explicitly asked.
+- Preserve deterministic risk and execution scoring unless explicitly asked to change it.
 - Do not change recommendation policy unless explicitly asked.
 - Do not print or serialize captured build/test stdout or stderr in any format.
 

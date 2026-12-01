@@ -1,12 +1,13 @@
 import json
 import tomllib
+from io import BytesIO
 from pathlib import Path
 
 import pytest
 
 from pr_risk.diff_stats import DiffStats
 from pr_risk import cli, git_diff
-from pr_risk.risk import RiskResult
+from pr_risk.risk import RiskPolicy, RiskResult
 
 
 def test_version_prints_package_version(capsys):
@@ -55,8 +56,8 @@ def test_analyze_calls_diff_risk_and_report(monkeypatch):
         calls.append(("api", patch_text))
         return ["API-like header change detected in include/widget.hpp"]
 
-    def fake_calculate_risk(changed_files, diff_stats, cmake_signals, api_signals):
-        calls.append(("risk", changed_files, diff_stats, cmake_signals, api_signals))
+    def fake_calculate_risk(changed_files, diff_stats, cmake_signals, api_signals, *, execution_result, policy):
+        calls.append(("risk", changed_files, diff_stats, cmake_signals, api_signals, execution_result, policy))
         return risk_result
 
     def fake_print_report(changed_files, risk, diff_stats, cmake_signals, api_signals):
@@ -87,6 +88,8 @@ def test_analyze_calls_diff_risk_and_report(monkeypatch):
             stats,
             ["Link dependencies changed"],
             ["API-like header change detected in include/widget.hpp"],
+            None,
+            RiskPolicy(),
         ),
         (
             "report",
@@ -118,7 +121,7 @@ def test_analyze_format_text_calls_report(monkeypatch):
     monkeypatch.setattr(
         cli.risk,
         "calculate_risk",
-        lambda changed_files, diff_stats, cmake_signals, api_signals: risk_result,
+        lambda changed_files, diff_stats, cmake_signals, api_signals, *, execution_result, policy: risk_result,
     )
     monkeypatch.setattr(
         cli.report,
@@ -157,7 +160,7 @@ def test_analyze_format_json_prints_valid_json(monkeypatch, capsys):
     monkeypatch.setattr(
         cli.risk,
         "calculate_risk",
-        lambda changed_files, diff_stats, cmake_signals, api_signals: risk_result,
+        lambda changed_files, diff_stats, cmake_signals, api_signals, *, execution_result, policy: risk_result,
     )
     monkeypatch.setattr(
         cli.report,
@@ -219,7 +222,7 @@ def test_analyze_format_markdown_prints_markdown_report(monkeypatch, capsys):
     monkeypatch.setattr(
         cli.risk,
         "calculate_risk",
-        lambda changed_files, diff_stats, cmake_signals, api_signals: risk_result,
+        lambda changed_files, diff_stats, cmake_signals, api_signals, *, execution_result, policy: risk_result,
     )
     monkeypatch.setattr(
         cli.report,
@@ -299,16 +302,16 @@ def test_analyze_run_checks_format_markdown_uses_execution_result(monkeypatch, c
     monkeypatch.setattr(cli.cmake_analysis, "analyze_cmake_changes", lambda patch_text: ["Link dependencies changed"])
     monkeypatch.setattr(cli.api_change, "analyze_api_changes", lambda patch_text: [])
 
-    def fake_load_config(repo_path):
-        calls.append(("load_config", repo_path))
+    def fake_parse_execution_config(config_data):
+        calls.append(("_parse_execution_config", config_data))
         return execution_config
 
     def fake_run_execution_checks(repo_path, loaded_config):
         calls.append(("run_execution_checks", repo_path, loaded_config))
         return execution_result
 
-    def fake_calculate_risk(changed_files, diff_stats, cmake_signals, api_signals, execution_result=None):
-        calls.append(("calculate_risk", changed_files, diff_stats, cmake_signals, api_signals, execution_result))
+    def fake_calculate_risk(changed_files, diff_stats, cmake_signals, api_signals, *, execution_result, policy):
+        calls.append(("calculate_risk", changed_files, diff_stats, cmake_signals, api_signals, execution_result, policy))
         return risk_result
 
     def fake_render_markdown_report(
@@ -334,7 +337,7 @@ def test_analyze_run_checks_format_markdown_uses_execution_result(monkeypatch, c
         )
         return "## PR Risk Report\n\nExecution-aware markdown\n"
 
-    monkeypatch.setattr(cli.config, "load_config", fake_load_config)
+    monkeypatch.setattr(cli.config, "_parse_execution_config", fake_parse_execution_config)
     monkeypatch.setattr(cli.runner, "run_execution_checks", fake_run_execution_checks)
     monkeypatch.setattr(cli.risk, "calculate_risk", fake_calculate_risk)
     monkeypatch.setattr(
@@ -356,7 +359,7 @@ def test_analyze_run_checks_format_markdown_uses_execution_result(monkeypatch, c
     assert captured.out == "## PR Risk Report\n\nExecution-aware markdown\n"
     assert captured.err == ""
     assert calls == [
-        ("load_config", Path(".")),
+        ("_parse_execution_config", {}),
         ("run_execution_checks", Path("."), execution_config),
         (
             "calculate_risk",
@@ -365,6 +368,7 @@ def test_analyze_run_checks_format_markdown_uses_execution_result(monkeypatch, c
             ["Link dependencies changed"],
             [],
             execution_result,
+            RiskPolicy(),
         ),
         (
             "render_markdown_report",
@@ -405,7 +409,7 @@ def test_analyze_uses_default_repo_and_base(monkeypatch):
     monkeypatch.setattr(
         cli.risk,
         "calculate_risk",
-        lambda changed_files, diff_stats, cmake_signals, api_signals: RiskResult(0, "NONE", []),
+        lambda changed_files, diff_stats, cmake_signals, api_signals, *, execution_result, policy: RiskResult(0, "NONE", []),
     )
     monkeypatch.setattr(
         cli.report,
@@ -433,12 +437,12 @@ def test_analyze_returns_non_zero_for_expected_git_error(monkeypatch, capsys):
     assert captured.err == "error: not a git repository\n"
 
 
-def test_analyze_without_run_checks_does_not_load_config_or_run_commands(monkeypatch):
+def test_analyze_without_run_checks_does_not_load_execution_config_or_run_commands(monkeypatch):
     _stub_analyze_pipeline(monkeypatch, RiskResult(25, "LOW", ["reason"]))
     monkeypatch.setattr(
         cli.config,
-        "load_config",
-        lambda repo_path: pytest.fail("config should not be loaded without --run-checks"),
+        "_parse_execution_config",
+        lambda config_data: pytest.fail("config should not be loaded without --run-checks"),
     )
     monkeypatch.setattr(
         cli.runner,
@@ -462,8 +466,8 @@ def test_analyze_run_checks_loads_config_and_runs_execution_checks(monkeypatch):
     )
     _stub_analyze_pipeline(monkeypatch, risk_result)
 
-    def fake_load_config(repo_path):
-        calls.append(("load_config", repo_path))
+    def fake_parse_execution_config(config_data):
+        calls.append(("_parse_execution_config", config_data))
         return execution_config
 
     def fake_run_execution_checks(repo_path, loaded_config):
@@ -473,7 +477,7 @@ def test_analyze_run_checks_loads_config_and_runs_execution_checks(monkeypatch):
     def fake_print_report(changed_files, risk, diff_stats, cmake_signals, api_signals, received_execution_result):
         calls.append(("report", received_execution_result))
 
-    monkeypatch.setattr(cli.config, "load_config", fake_load_config)
+    monkeypatch.setattr(cli.config, "_parse_execution_config", fake_parse_execution_config)
     monkeypatch.setattr(cli.runner, "run_execution_checks", fake_run_execution_checks)
     monkeypatch.setattr(cli.report, "print_report", fake_print_report)
 
@@ -481,7 +485,7 @@ def test_analyze_run_checks_loads_config_and_runs_execution_checks(monkeypatch):
 
     assert exit_code == 0
     assert calls == [
-        ("load_config", Path(".")),
+        ("_parse_execution_config", {}),
         ("run_execution_checks", Path("."), execution_config),
         ("report", execution_result),
     ]
@@ -497,7 +501,7 @@ def test_analyze_run_checks_executor_local_override(monkeypatch):
         docker=cli.config.DockerConfig(image="example/image:latest", workdir="/repo"),
     )
     _stub_analyze_pipeline(monkeypatch, RiskResult(25, "LOW", ["reason"]))
-    monkeypatch.setattr(cli.config, "load_config", lambda repo_path: execution_config)
+    monkeypatch.setattr(cli.config, "_parse_execution_config", lambda config_data: execution_config)
 
     def fake_run_execution_checks(repo_path, loaded_config):
         received["config"] = loaded_config
@@ -525,7 +529,7 @@ def test_analyze_run_checks_executor_docker_override_preserves_docker_config(mon
         docker=docker_config,
     )
     _stub_analyze_pipeline(monkeypatch, RiskResult(25, "LOW", ["reason"]))
-    monkeypatch.setattr(cli.config, "load_config", lambda repo_path: execution_config)
+    monkeypatch.setattr(cli.config, "_parse_execution_config", lambda config_data: execution_config)
 
     def fake_run_execution_checks(repo_path, loaded_config):
         received["config"] = loaded_config
@@ -550,7 +554,7 @@ def test_analyze_run_checks_cli_override_beats_config_executor(monkeypatch):
         docker=cli.config.DockerConfig(image="example/image:latest", workdir="/repo"),
     )
     _stub_analyze_pipeline(monkeypatch, RiskResult(25, "LOW", ["reason"]))
-    monkeypatch.setattr(cli.config, "load_config", lambda repo_path: execution_config)
+    monkeypatch.setattr(cli.config, "_parse_execution_config", lambda config_data: execution_config)
 
     def fake_run_execution_checks(repo_path, loaded_config):
         received["executor"] = loaded_config.executor
@@ -568,8 +572,8 @@ def test_analyze_run_checks_executor_docker_without_config_errors_cleanly(monkey
     _stub_analyze_pipeline(monkeypatch, RiskResult(25, "LOW", ["reason"]))
     monkeypatch.setattr(
         cli.config,
-        "load_config",
-        lambda repo_path: cli.config.ExecutionConfig(
+        "_parse_execution_config",
+        lambda config_data: cli.config.ExecutionConfig(
             build_command="build command",
             test_command=None,
             timeout_seconds=10,
@@ -621,12 +625,12 @@ def test_analyze_run_checks_executor_local_with_no_config(monkeypatch, tmp_path)
     assert received["config"].docker is None
 
 
-def test_analyze_executor_without_run_checks_does_not_load_config_or_run_commands(monkeypatch):
+def test_analyze_executor_without_run_checks_does_not_load_execution_config_or_run_commands(monkeypatch):
     _stub_analyze_pipeline(monkeypatch, RiskResult(25, "LOW", ["reason"]))
     monkeypatch.setattr(
         cli.config,
-        "load_config",
-        lambda repo_path: pytest.fail("config should not be loaded without --run-checks"),
+        "_parse_execution_config",
+        lambda config_data: pytest.fail("config should not be loaded without --run-checks"),
     )
     monkeypatch.setattr(
         cli.runner,
@@ -649,7 +653,7 @@ def test_analyze_run_checks_uses_config_executor_when_override_omitted(monkeypat
         docker=cli.config.DockerConfig(image="example/image:latest", workdir="/repo"),
     )
     _stub_analyze_pipeline(monkeypatch, RiskResult(25, "LOW", ["reason"]))
-    monkeypatch.setattr(cli.config, "load_config", lambda repo_path: execution_config)
+    monkeypatch.setattr(cli.config, "_parse_execution_config", lambda config_data: execution_config)
 
     def fake_run_execution_checks(repo_path, loaded_config):
         received["config"] = loaded_config
@@ -701,8 +705,8 @@ def test_analyze_run_checks_json_no_commands_configured(monkeypatch, capsys):
     _stub_analyze_pipeline_inputs(monkeypatch)
     monkeypatch.setattr(
         cli.config,
-        "load_config",
-        lambda repo_path: cli.config.ExecutionConfig(
+        "_parse_execution_config",
+        lambda config_data: cli.config.ExecutionConfig(
             build_command=None,
             test_command=None,
             timeout_seconds=10,
@@ -772,8 +776,8 @@ def test_analyze_run_checks_failed_build_changes_json_risk(monkeypatch, capsys):
     _stub_analyze_pipeline_inputs(monkeypatch)
     monkeypatch.setattr(
         cli.config,
-        "load_config",
-        lambda repo_path: cli.config.ExecutionConfig(
+        "_parse_execution_config",
+        lambda config_data: cli.config.ExecutionConfig(
             build_command="build command",
             test_command="test command",
             timeout_seconds=10,
@@ -824,8 +828,8 @@ def test_analyze_run_checks_json_build_timeout_skips_test(monkeypatch, capsys):
     _stub_analyze_pipeline_inputs(monkeypatch)
     monkeypatch.setattr(
         cli.config,
-        "load_config",
-        lambda repo_path: cli.config.ExecutionConfig(
+        "_parse_execution_config",
+        lambda config_data: cli.config.ExecutionConfig(
             build_command="build command",
             test_command="test command",
             timeout_seconds=10,
@@ -873,8 +877,8 @@ def test_analyze_run_checks_json_test_fails(monkeypatch, capsys):
     _stub_analyze_pipeline_inputs(monkeypatch)
     monkeypatch.setattr(
         cli.config,
-        "load_config",
-        lambda repo_path: cli.config.ExecutionConfig(
+        "_parse_execution_config",
+        lambda config_data: cli.config.ExecutionConfig(
             build_command="build command",
             test_command="test command",
             timeout_seconds=10,
@@ -913,8 +917,8 @@ def test_analyze_run_checks_json_test_times_out(monkeypatch, capsys):
     _stub_analyze_pipeline_inputs(monkeypatch)
     monkeypatch.setattr(
         cli.config,
-        "load_config",
-        lambda repo_path: cli.config.ExecutionConfig(
+        "_parse_execution_config",
+        lambda config_data: cli.config.ExecutionConfig(
             build_command="build command",
             test_command="test command",
             timeout_seconds=10,
@@ -992,8 +996,8 @@ def test_analyze_run_checks_json_does_not_pass_execution_to_text_report(monkeypa
     _stub_analyze_pipeline(monkeypatch, risk_result)
     monkeypatch.setattr(
         cli.config,
-        "load_config",
-        lambda repo_path: cli.config.ExecutionConfig(
+        "_parse_execution_config",
+        lambda config_data: cli.config.ExecutionConfig(
             build_command="build command",
             test_command=None,
             timeout_seconds=10,
@@ -1041,8 +1045,8 @@ def test_analyze_run_checks_failed_build_text_report_uses_execution_aware_risk(m
     )
     monkeypatch.setattr(
         cli.config,
-        "load_config",
-        lambda repo_path: cli.config.ExecutionConfig(
+        "_parse_execution_config",
+        lambda config_data: cli.config.ExecutionConfig(
             build_command="build command",
             test_command="test command",
             timeout_seconds=10,
@@ -1098,12 +1102,12 @@ def test_analyze_ci_without_fail_on_or_config_defaults_to_never(monkeypatch, tmp
     assert exit_code == 0
 
 
-def test_analyze_ci_fail_on_never_does_not_load_config_without_run_checks(monkeypatch):
+def test_analyze_ci_fail_on_never_does_not_load_execution_config_without_run_checks(monkeypatch):
     _stub_analyze_pipeline(monkeypatch, RiskResult(90, "HIGH", ["reason"]))
     monkeypatch.setattr(
         cli.config,
-        "load_config",
-        lambda repo_path: pytest.fail("config should not be loaded when --fail-on is provided without --run-checks"),
+        "_parse_execution_config",
+        lambda config_data: pytest.fail("config should not be loaded when --fail-on is provided without --run-checks"),
     )
 
     exit_code = cli.app(["analyze", "--repo", ".", "--base", "main", "--ci", "--fail-on", "never"])
@@ -1115,24 +1119,24 @@ def test_analyze_ci_uses_config_fail_on(monkeypatch):
     _stub_analyze_pipeline(monkeypatch, RiskResult(90, "HIGH", ["reason"]))
     calls = []
 
-    def fake_load_config(repo_path):
-        calls.append(("load_config", repo_path))
+    def fake_parse_execution_config(config_data):
+        calls.append(("_parse_execution_config", config_data))
         return cli.config.ExecutionConfig(None, None, 300, ci_fail_on="high")
 
-    monkeypatch.setattr(cli.config, "load_config", fake_load_config)
+    monkeypatch.setattr(cli.config, "_parse_execution_config", fake_parse_execution_config)
 
     exit_code = cli.app(["analyze", "--repo", ".", "--base", "main", "--ci"])
 
     assert exit_code == 1
-    assert calls == [("load_config", Path("."))]
+    assert calls == [("_parse_execution_config", {})]
 
 
-def test_analyze_ci_fail_on_overrides_config_without_loading_it(monkeypatch):
+def test_analyze_ci_fail_on_overrides_config_without_loading_execution_settings(monkeypatch):
     _stub_analyze_pipeline(monkeypatch, RiskResult(60, "MEDIUM", ["reason"]))
     monkeypatch.setattr(
         cli.config,
-        "load_config",
-        lambda repo_path: pytest.fail("config should not be loaded when --fail-on is provided without --run-checks"),
+        "_parse_execution_config",
+        lambda config_data: pytest.fail("config should not be loaded when --fail-on is provided without --run-checks"),
     )
 
     exit_code = cli.app(["analyze", "--repo", ".", "--base", "main", "--ci", "--fail-on", "high"])
@@ -1152,8 +1156,8 @@ def test_analyze_ci_fail_on_high(monkeypatch, risk_level, expected_exit_code):
     _stub_analyze_pipeline(monkeypatch, RiskResult(80, risk_level, ["reason"]))
     monkeypatch.setattr(
         cli.config,
-        "load_config",
-        lambda repo_path: pytest.fail("config should not be loaded when --fail-on is provided without --run-checks"),
+        "_parse_execution_config",
+        lambda config_data: pytest.fail("config should not be loaded when --fail-on is provided without --run-checks"),
     )
 
     exit_code = cli.app(["analyze", "--repo", ".", "--base", "main", "--ci", "--fail-on", "high"])
@@ -1173,8 +1177,8 @@ def test_analyze_ci_fail_on_medium(monkeypatch, risk_level, expected_exit_code):
     _stub_analyze_pipeline(monkeypatch, RiskResult(65, risk_level, ["reason"]))
     monkeypatch.setattr(
         cli.config,
-        "load_config",
-        lambda repo_path: pytest.fail("config should not be loaded when --fail-on is provided without --run-checks"),
+        "_parse_execution_config",
+        lambda config_data: pytest.fail("config should not be loaded when --fail-on is provided without --run-checks"),
     )
 
     exit_code = cli.app(["analyze", "--repo", ".", "--base", "main", "--ci", "--fail-on", "medium"])
@@ -1186,8 +1190,8 @@ def test_analyze_without_ci_ignores_configured_fail_on(monkeypatch):
     _stub_analyze_pipeline(monkeypatch, RiskResult(90, "HIGH", ["reason"]))
     monkeypatch.setattr(
         cli.config,
-        "load_config",
-        lambda repo_path: pytest.fail("config should not be loaded without --ci or --run-checks"),
+        "_parse_execution_config",
+        lambda config_data: pytest.fail("config should not be loaded without --ci or --run-checks"),
     )
 
     exit_code = cli.app(["analyze", "--repo", ".", "--base", "main"])
@@ -1198,7 +1202,7 @@ def test_analyze_without_ci_ignores_configured_fail_on(monkeypatch):
 @pytest.mark.parametrize("output_format", ["text", "json", "markdown"])
 def test_analyze_ci_preserves_output_formats(monkeypatch, capsys, output_format):
     _stub_analyze_pipeline(monkeypatch, RiskResult(25, "LOW", ["reason"]))
-    monkeypatch.setattr(cli.config, "load_config", lambda repo_path: cli.config.ExecutionConfig(None, None, 300))
+    monkeypatch.setattr(cli.config, "_parse_execution_config", lambda config_data: cli.config.ExecutionConfig(None, None, 300))
 
     exit_code = cli.app(["analyze", "--repo", ".", "--base", "main", "--ci", "--format", output_format])
 
@@ -1211,12 +1215,194 @@ def test_analyze_ci_preserves_output_formats(monkeypatch, capsys, output_format)
         assert "**Risk:** LOW" in captured.out
 
 
+@pytest.mark.parametrize("output_format", ["text", "json", "markdown"])
+def test_analyze_applies_policy_in_all_formats_without_running_checks(
+    monkeypatch, tmp_path, capsys, output_format,
+):
+    _stub_analyze_pipeline_inputs(monkeypatch)
+    (tmp_path / ".pr-risk.toml").write_text(
+        '[commands]\nbuild = "unused"\n[execution]\ntimeout_seconds = "unused"\n'
+        "[policy.weights]\nmissing_tests = 0\nsource_file = 20\n"
+        "[policy.thresholds]\nmedium = 20\nhigh = 30\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        cli.runner, "run_execution_checks",
+        lambda *args: pytest.fail("execution requires --run-checks"),
+    )
+
+    assert cli.app(["analyze", "--repo", str(tmp_path), "--format", output_format]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    if output_format == "json":
+        payload = json.loads(captured.out)
+        assert (payload["score"], payload["level"]) == (30, "HIGH")
+        assert payload["execution"] == {"run": False}
+    elif output_format == "markdown":
+        assert "**Risk:** HIGH - 30/100" in captured.out
+    else:
+        assert "Risk score: 30/100\nRisk level: HIGH" in captured.out
+    assert "No test files changed" in captured.out
+
+
+@pytest.mark.parametrize("configured_gate, override, high, status, level", [
+    ("high", None, 40, 1, "HIGH"),
+    ("high", None, 50, 0, "MEDIUM"),
+    ("high", "medium", 50, 1, "MEDIUM"),
+    ("high", "never", 40, 0, "HIGH"),
+    (None, None, 40, 0, "HIGH"),
+])
+def test_analyze_ci_gate_uses_policy_level_and_existing_precedence(
+    monkeypatch, tmp_path, capsys, configured_gate, override, high, status, level,
+):
+    _stub_analyze_pipeline_inputs(monkeypatch)
+    settings = f"[policy.thresholds]\nmedium = 20\nhigh = {high}\n"
+    if configured_gate:
+        settings += f'[ci]\nfail_on = "{configured_gate}"\n'
+    (tmp_path / ".pr-risk.toml").write_text(settings, encoding="utf-8")
+    monkeypatch.setattr(
+        cli.runner, "run_execution_checks",
+        lambda *args: pytest.fail("CI alone must not run checks"),
+    )
+    args = ["analyze", "--repo", str(tmp_path), "--format", "json", "--ci"]
+    if override:
+        args.extend(["--fail-on", override])
+
+    assert cli.app(args) == status
+
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert (payload["score"], payload["level"]) == (40, level)
+    assert payload["execution"] == {"run": False}
+
+
+@pytest.mark.parametrize("flags", [[], ["--ci", "--fail-on", "high"], ["--executor", "docker"]])
+def test_analyze_ignores_inactive_docker_configuration(monkeypatch, tmp_path, capsys, flags):
+    _stub_analyze_pipeline_inputs(monkeypatch)
+    (tmp_path / ".pr-risk.toml").write_text(
+        '[execution]\nexecutor = "docker"\n[policy.weights]\nmissing_tests = 0\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        cli.runner, "run_execution_checks",
+        lambda *args: pytest.fail("execution requires --run-checks"),
+    )
+
+    assert cli.app(["analyze", "--repo", str(tmp_path), "--format", "json", *flags]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert (payload["score"], payload["level"]) == (15, "LOW")
+    assert payload["execution"] == {"run": False}
+
+
+def test_analyze_uses_one_config_snapshot_for_policy_and_ci(monkeypatch, tmp_path, capsys):
+    _stub_analyze_pipeline_inputs(monkeypatch)
+    config_path = tmp_path / ".pr-risk.toml"
+    versions = iter([
+        b'[policy.thresholds]\nmedium = 10\nhigh = 20\n[ci]\nfail_on = "never"\n',
+        b'[policy.thresholds]\nmedium = 50\nhigh = 70\n[ci]\nfail_on = "high"\n',
+    ])
+    original_open = Path.open
+    config_reads = []
+
+    def open_path(path, mode="r", *args, **kwargs):
+        if path == config_path and mode == "rb":
+            config_reads.append(path)
+            return BytesIO(next(versions))
+        return original_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_path)
+
+    assert cli.app(["analyze", "--repo", str(tmp_path), "--format", "json", "--ci"]) == 0
+
+    captured = capsys.readouterr()
+    assert config_reads == [config_path]
+    assert captured.err == ""
+    assert json.loads(captured.out)["level"] == "HIGH"
+
+
+@pytest.mark.parametrize("flags, contents, error", [
+    ([], b"[policy.weights]\nmissing_tests = false", "policy.weights.missing_tests"),
+    (["--ci", "--fail-on", "never"], b"[policy.thresholds]\nhigh = 40", "medium < high"),
+    (["--run-checks"], b"[policy.limits]\nunknown = 20", "policy.limits.unknown"),
+    ([], b"[policy.weights", "Invalid TOML"),
+    ([], b"\xff", "Invalid TOML"),
+    ([], b"[policy.weights]\ncmake = " + b"9" * 5000, "Invalid TOML"),
+    ([], b"[policy.weights]\ncmake = " + b"[" * 750 + b"1" + b"]" * 750, "Invalid TOML"),
+    (["--run-checks"], b"[commands]\nbuild = 5", "Command build must be a string"),
+])
+def test_analyze_reports_invalid_configuration_before_running_checks(
+    monkeypatch, tmp_path, capsys, flags, contents, error,
+):
+    _stub_analyze_pipeline_inputs(monkeypatch)
+    (tmp_path / ".pr-risk.toml").write_bytes(contents)
+    monkeypatch.setattr(
+        cli.runner, "run_execution_checks",
+        lambda *args: pytest.fail("invalid configuration must not run checks"),
+    )
+
+    assert cli.app(["analyze", "--repo", str(tmp_path), *flags]) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("error: ")
+    assert error in captured.err
+    assert "Traceback" not in captured.err
+
+
+@pytest.mark.parametrize("failed, timed_out, penalty, reason, recommendation", [
+    ("build", False, 7, "Build failed", "do_not_merge_until_build_passes"),
+    ("test", False, 13, "Tests failed", "do_not_merge_until_tests_pass"),
+    ("build", True, 17, "Build command timed out", "investigate_execution_timeout"),
+    ("test", True, 21, "Test command timed out", "investigate_execution_timeout"),
+])
+def test_analyze_execution_penalties_use_policy(
+    monkeypatch, tmp_path, capsys, failed, timed_out, penalty, reason, recommendation,
+):
+    _stub_analyze_pipeline_inputs(monkeypatch)
+    (tmp_path / ".pr-risk.toml").write_text(
+        '[commands]\nbuild = "fake build"\ntest = "fake test"\n'
+        "[policy.weights]\nbuild_failure = 7\ntest_failure = 13\n"
+        "build_timeout = 17\ntest_timeout = 21\n",
+        encoding="utf-8",
+    )
+    commands_run = []
+
+    def fake_run_command(name, command, cwd, timeout_seconds):
+        commands_run.append(name)
+        return cli.runner.CommandResult(
+            name, command, int(name == failed), "private stdout", "private stderr",
+            name == failed and timed_out, 0.1,
+        )
+
+    monkeypatch.setattr(cli.runner, "run_command", fake_run_command)
+
+    assert cli.app(["analyze", "--repo", str(tmp_path), "--run-checks", "--format", "json"]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "private stdout" not in captured.out
+    assert "private stderr" not in captured.out
+    payload = json.loads(captured.out)
+    assert payload["score"] == 40 + penalty
+    assert payload["reasons"] == [
+        "Source implementation files changed", "Production code changed", "No test files changed", reason,
+    ]
+    assert payload["recommendation"] == recommendation
+    assert payload["execution"]["test"]["skipped"] == (failed == "build")
+    assert commands_run == (["build"] if failed == "build" else ["build", "test"])
+
+
 def _stub_json_execution(monkeypatch, build_command, test_command, execution_result):
     _stub_analyze_pipeline(monkeypatch, RiskResult(25, "LOW", ["reason"]))
     monkeypatch.setattr(
         cli.config,
-        "load_config",
-        lambda repo_path: cli.config.ExecutionConfig(
+        "_parse_execution_config",
+        lambda config_data: cli.config.ExecutionConfig(
             build_command=build_command,
             test_command=test_command,
             timeout_seconds=10,
@@ -1246,7 +1432,7 @@ def _stub_analyze_pipeline(monkeypatch, risk_result):
     monkeypatch.setattr(
         cli.risk,
         "calculate_risk",
-        lambda changed_files, diff_stats, cmake_signals, api_signals, execution_result=None: risk_result,
+        lambda changed_files, diff_stats, cmake_signals, api_signals, *, execution_result, policy: risk_result,
     )
     monkeypatch.setattr(
         cli.report,

@@ -89,29 +89,35 @@ def _run_analyze(
     stats = diff_stats.parse_numstat(numstat_text)
     cmake_signals = cmake_analysis.analyze_cmake_changes(patch_text)
     api_signals = api_change.analyze_api_changes(patch_text)
-    execution_config = None
     execution_result = None
+    repo_path = Path(repo)
 
-    if run_checks or (ci and fail_on is None):
-        execution_config = config.load_config(Path(repo))
-        if executor is not None:
-            execution_config = replace(execution_config, executor=executor)
+    try:
+        policy, execution_config = config.load_analysis_config(
+            repo_path, include_execution=run_checks or (ci and fail_on is None)
+        )
+    except config.ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
     if run_checks:
+        assert execution_config is not None
+        if executor is not None:
+            execution_config = replace(execution_config, executor=executor)
         try:
-            execution_result = runner.run_execution_checks(Path(repo), execution_config)
+            execution_result = runner.run_execution_checks(repo_path, execution_config)
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
-        result = risk.calculate_risk(
-            changed_files,
-            stats,
-            cmake_signals,
-            api_signals,
-            execution_result=execution_result,
-        )
-    else:
-        result = risk.calculate_risk(changed_files, stats, cmake_signals, api_signals)
+
+    result = risk.calculate_risk(
+        changed_files,
+        stats,
+        cmake_signals,
+        api_signals,
+        execution_result=execution_result,
+        policy=policy,
+    )
 
     if output_format == "json":
         print(

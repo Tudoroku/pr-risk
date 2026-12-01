@@ -1,5 +1,7 @@
+import pytest
+
 from pr_risk.diff_stats import DiffStats
-from pr_risk.risk import RiskResult, calculate_risk
+from pr_risk.risk import RiskLimits, RiskPolicy, RiskResult, RiskThresholds, RiskWeights, calculate_risk
 from pr_risk.runner import CommandResult, ExecutionResult
 
 
@@ -13,6 +15,33 @@ class CommandResultStub:
     def __init__(self, exit_code=None, timed_out=False):
         self.exit_code = exit_code
         self.timed_out = timed_out
+
+
+@pytest.mark.parametrize(
+    ("command", "timed_out", "penalty", "reason"),
+    [
+        ("build", False, 31, "Build failed"),
+        ("test", False, 34, "Tests failed"),
+        ("build", True, 12, "Build command timed out"),
+        ("test", True, 17, "Test command timed out"),
+    ],
+)
+@pytest.mark.parametrize("files", [[], ["tests/test_only.py"]])
+def test_policy_execution_weights_apply_per_outcome(files, command, timed_out, penalty, reason):
+    policy = RiskPolicy(
+        weights=RiskWeights(build_failure=31, test_failure=34, build_timeout=12, test_timeout=17),
+        thresholds=RiskThresholds(medium=10, high=30),
+    )
+    execution_result = ExecutionResultStub(
+        **{command: CommandResultStub(exit_code=1, timed_out=timed_out)}
+    )
+
+    result = calculate_risk(files, execution_result=execution_result, policy=policy)
+
+    assert result == RiskResult(
+        penalty, "HIGH" if penalty >= 30 else "MEDIUM",
+        [reason] if files else ["No changed files", reason],
+    )
 
 
 def test_no_changed_files_has_no_tests_risk():
@@ -833,3 +862,52 @@ def test_level_boundaries():
         == "MEDIUM"
     )
     assert calculate_risk(["CMakeLists.txt", "include/a.hpp", "src/a.cpp"]).level == "HIGH"
+
+
+def test_policy_applies_file_weights_and_source_cap_without_removing_reasons():
+    policy = RiskPolicy(
+        weights=RiskWeights(cmake=11, header_api=12, source_file=10, missing_tests=0),
+        limits=RiskLimits(max_source_score=20),
+    )
+
+    result = calculate_risk(
+        ["CMakeLists.txt", "widget.hpp", "a.cpp", "b.cpp", "c.cpp"],
+        policy=policy,
+    )
+
+    assert result == RiskResult(43, "MEDIUM", [
+        "Build system files changed",
+        "Header/API files changed",
+        "Source implementation files changed",
+        "No test files changed",
+    ])
+
+
+@pytest.mark.parametrize("score, level", [(29, "LOW"), (30, "MEDIUM"), (59, "MEDIUM"), (60, "HIGH")])
+def test_policy_threshold_boundaries(score, level):
+    policy = RiskPolicy(
+        weights=RiskWeights(missing_tests=score),
+        thresholds=RiskThresholds(medium=30, high=60),
+    )
+
+    assert calculate_risk(["settings.ini"], policy=policy) == RiskResult(
+        score, level, ["No test files changed"],
+    )
+
+
+@pytest.mark.parametrize("files, score, level, reasons", [
+    ([], 85, "HIGH", ["No changed files", "Build failed"]),
+    (["README.md"], 0, "LOW", ["Only documentation files changed"]),
+    (["widget.hpp"], 100, "HIGH", ["Header/API files changed", "No test files changed", "Build failed"]),
+])
+def test_policy_preserves_empty_diff_docs_only_and_score_cap(files, score, level, reasons):
+    policy = RiskPolicy(
+        weights=RiskWeights(build_failure=85),
+        thresholds=RiskThresholds(medium=40, high=80),
+    )
+
+    assert calculate_risk(
+        files,
+        execution_result=ExecutionResultStub(build=CommandResultStub(exit_code=1)),
+        policy=policy,
+    ) == RiskResult(score, level, reasons)

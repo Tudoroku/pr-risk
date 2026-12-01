@@ -1,6 +1,8 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 import tomllib
+
+from pr_risk.risk import RiskLimits, RiskPolicy, RiskThresholds, RiskWeights
 
 
 class ConfigError(Exception):
@@ -24,16 +26,24 @@ class ExecutionConfig:
 
 
 def load_config(repo_path: Path) -> ExecutionConfig:
-    config_path = repo_path / ".pr-risk.toml"
-    if not config_path.exists():
-        return _default_config()
+    return _parse_execution_config(_read_config(repo_path))
 
-    try:
-        with config_path.open("rb") as config_file:
-            config_data = tomllib.load(config_file)
-    except tomllib.TOMLDecodeError as exc:
-        raise ConfigError(f"Invalid TOML in {config_path}") from exc
 
+def load_policy(repo_path: Path) -> RiskPolicy:
+    return _parse_policy(_read_config(repo_path))
+
+
+def load_analysis_config(
+    repo_path: Path, *, include_execution: bool
+) -> tuple[RiskPolicy, ExecutionConfig | None]:
+    """Validate the policy and any active execution settings from one TOML read."""
+    config_data = _read_config(repo_path)
+    policy = _parse_policy(config_data)
+    execution_config = _parse_execution_config(config_data) if include_execution else None
+    return policy, execution_config
+
+
+def _parse_execution_config(config_data: dict[str, object]) -> ExecutionConfig:
     commands = _table(config_data, "commands")
     execution = _table(config_data, "execution")
     ci = _table(config_data, "ci")
@@ -49,18 +59,66 @@ def load_config(repo_path: Path) -> ExecutionConfig:
     )
 
 
-def _default_config() -> ExecutionConfig:
-    return ExecutionConfig(
-        build_command=None,
-        test_command=None,
-        timeout_seconds=300,
-    )
+def _read_config(repo_path: Path) -> dict[str, object]:
+    config_path = repo_path / ".pr-risk.toml"
+    try:
+        with config_path.open("rb") as config_file:
+            return tomllib.load(config_file)
+    except FileNotFoundError:
+        return {}
+    except (ValueError, RecursionError) as exc:
+        raise ConfigError(f"Invalid TOML in {config_path}: {exc}") from exc
+    except OSError as exc:
+        raise ConfigError(f"Could not read {config_path}: {exc.strerror}") from exc
 
 
-def _table(config_data: dict[str, object], name: str) -> dict[str, object]:
+def _parse_policy(config_data: dict[str, object]) -> RiskPolicy:
+    policy = _table(config_data, "policy")
+    _reject_unknown_keys(policy, "policy", {field.name for field in fields(RiskPolicy)})
+    weights = RiskWeights(**_policy_values(policy, "weights", RiskWeights))
+    thresholds = RiskThresholds(**_policy_values(policy, "thresholds", RiskThresholds, minimum=1))
+    if thresholds.medium >= thresholds.high:
+        raise ConfigError("policy.thresholds must satisfy 1 <= medium < high <= 100")
+    limits = RiskLimits(**_policy_values(policy, "limits", RiskLimits))
+    return RiskPolicy(weights=weights, thresholds=thresholds, limits=limits)
+
+
+def _policy_values(
+    policy: dict[str, object],
+    name: str,
+    section_type: type[RiskWeights | RiskThresholds | RiskLimits],
+    minimum: int = 0,
+) -> dict[str, int]:
+    section = f"policy.{name}"
+    values = _table(policy, name, section=section)
+    _reject_unknown_keys(values, section, {field.name for field in fields(section_type)})
+    parsed = {}
+    for key, value in values.items():
+        if type(value) is not int or not minimum <= value <= 100:
+            raise ConfigError(f"{section}.{key} must be an integer between {minimum} and 100")
+        parsed[key] = value
+    return parsed
+
+
+def _reject_unknown_keys(
+    values: dict[str, object],
+    section: str,
+    allowed_keys: set[str],
+) -> None:
+    unknown = sorted(values.keys() - allowed_keys)
+    if unknown:
+        raise ConfigError(f"Unknown policy setting {section}.{unknown[0]}")
+
+
+def _table(
+    config_data: dict[str, object],
+    name: str,
+    *,
+    section: str | None = None,
+) -> dict[str, object]:
     value = config_data.get(name, {})
     if not isinstance(value, dict):
-        raise ConfigError(f"Config section [{name}] must be a table")
+        raise ConfigError(f"Config section [{section or name}] must be a table")
     return value
 
 

@@ -2,9 +2,9 @@
 
 `pr-risk` is a Python CLI tool for deterministic PR risk analysis in C++/CMake repositories.
 
-It compares local changes against a base Git reference, collects changed file paths, diff statistics, and selected patch signals from Git, calculates a risk score with fixed rules, and prints a terminal report with the changed files, diff statistics, patch signals, score, level, and reasons.
+It compares local changes against a base Git reference, collects changed file paths, diff statistics, and selected patch signals from Git, and calculates a deterministic risk score. Reports include changed files, diff statistics, patch signals, the score, the risk level, and the reasons.
 
-Current scope:
+The current version is v0.8.0.
 
 - Command-line analysis for local and CI workflows.
 - Deterministic scoring based on changed file paths and diff churn.
@@ -14,6 +14,7 @@ Current scope:
 - Test-file detection for common test naming patterns.
 - Text, JSON, and Markdown output.
 - CI fail thresholds and GitHub Actions/GitLab CI integration guides.
+- Configurable team weights, risk-level thresholds, and source-file score limit.
 
 ## Current Risk Signals
 
@@ -222,6 +223,50 @@ Security warning: `--run-checks` executes repository-configured commands using t
 
 Do not use `--run-checks` on untrusted PRs/MRs, including forks: their checkout can supply arbitrary commands through `.pr-risk.toml`. Docker does not make untrusted commands safe.
 
+### Team risk policies in v0.8.0
+
+Add policy settings to `.pr-risk.toml` in the analyzed checkout. Every setting is optional and omitted values keep the defaults shown below.
+
+```toml
+[policy.weights]
+cmake = 25
+header_api = 25
+source_file = 5
+missing_tests = 25
+build_failure = 30
+test_failure = 25
+build_timeout = 20
+test_timeout = 20
+
+[policy.thresholds]
+medium = 40
+high = 70
+
+[policy.limits]
+max_source_score = 25
+```
+
+For example, this policy removes the missing-tests penalty, awards 10 points per source file up to 20 points total, and classifies scores from 30 as MEDIUM and scores from 60 as HIGH.
+
+```toml
+[policy.weights]
+missing_tests = 0
+source_file = 10
+
+[policy.thresholds]
+medium = 30
+high = 60
+
+[policy.limits]
+max_source_score = 20
+```
+
+Weights and the source limit accept integers from 0 to 100. The effective thresholds must be integers satisfying `1 <= medium < high <= 100`, including when only one threshold is overridden. Unknown policy keys and invalid values such as booleans, floats, and strings cause a configuration error and exit status `1`. Directory, churn, file-count, and patch-signal points still apply. The final score is capped at 100, and a zero weight leaves the corresponding risk reason visible.
+
+The policy applies to ordinary analysis and all report formats. With the example policy, `--ci --fail-on high` returns exit status `1` at a score of 60 or above. The CLI flag takes precedence over `[ci].fail_on`, which defaults to `never`. Review changes to `.pr-risk.toml` before relying on that gate because the analyzed checkout controls the policy.
+
+Build and test commands require `--run-checks` and a trusted checkout. Never use `--run-checks` in a GitHub Actions `pull_request_target` workflow for PR code.
+
 ## Text Output
 
 ```text
@@ -402,6 +447,5 @@ Example:
 
 ## Roadmap
 
-- v0.8.0: configurable team policies.
-- v0.9.0: LLM evidence summaries.
-- v1.0.0: polished CLI/CI/PR risk product.
+- v0.9.0 is the next milestone, LLM Evidence Summaries.
+- v1.0.0 is the polished CLI/CI/PR risk product.

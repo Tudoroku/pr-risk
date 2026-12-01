@@ -1,6 +1,114 @@
+from dataclasses import FrozenInstanceError
+
 import pytest
 
-from pr_risk.config import ConfigError, DockerConfig, ExecutionConfig, load_config
+from pr_risk.config import (
+    ConfigError,
+    DockerConfig,
+    ExecutionConfig,
+    load_analysis_config,
+    load_config,
+    load_policy,
+)
+from pr_risk.risk import RiskLimits, RiskPolicy, RiskThresholds, RiskWeights
+
+
+@pytest.mark.parametrize("contents", [None, "", "[policy]", "[policy.weights]"])
+def test_load_policy_defaults(tmp_path, contents):
+    if contents is not None:
+        _write_config(tmp_path, contents)
+
+    assert load_policy(tmp_path) == RiskPolicy(
+        weights=RiskWeights(25, 25, 5, 25, 30, 25, 20, 20),
+        thresholds=RiskThresholds(40, 70),
+        limits=RiskLimits(25),
+    )
+
+
+def test_load_policy_partial_overrides_use_remaining_defaults(tmp_path):
+    _write_config(
+        tmp_path,
+        "[policy.weights]\nmissing_tests = 0\nsource_file = 100\n"
+        "[policy.thresholds]\nhigh = 100\n"
+        "[policy.limits]\nmax_source_score = 0\n",
+    )
+
+    policy = load_policy(tmp_path)
+    assert policy == RiskPolicy(
+        weights=RiskWeights(missing_tests=0, source_file=100),
+        thresholds=RiskThresholds(high=100),
+        limits=RiskLimits(max_source_score=0),
+    )
+    assert load_analysis_config(tmp_path, include_execution=True) == (policy, load_config(tmp_path))
+
+
+def test_loaded_policy_and_its_sections_are_immutable(tmp_path):
+    policy = load_policy(tmp_path)
+    for section, attribute in (
+        (policy, "weights"),
+        (policy.weights, "cmake"),
+        (policy.thresholds, "medium"),
+        (policy.limits, "max_source_score"),
+    ):
+        with pytest.raises(FrozenInstanceError):
+            setattr(section, attribute, 11)
+
+
+@pytest.mark.parametrize("section,key", [
+    ("weights", "cmake"),
+    ("limits", "max_source_score"),
+    ("thresholds", "medium"),
+])
+@pytest.mark.parametrize("value", ["false", "10.0", '"10"', "-1", "101"])
+def test_load_policy_rejects_invalid_values(tmp_path, section, key, value):
+    _write_config(tmp_path, f"[policy.{section}]\n{key} = {value}\n")
+
+    with pytest.raises(ConfigError, match=rf"policy\.{section}\.{key} must be an integer"):
+        load_policy(tmp_path)
+
+
+@pytest.mark.parametrize("thresholds, message", [
+    ("medium = 0", r"policy\.thresholds\.medium"),
+    ("medium = 70", "medium < high"),
+    ("high = 39", "medium < high"),
+    ("medium = 60\nhigh = 30", "medium < high"),
+    ("medium = 1\nhigh = 0", r"policy\.thresholds\.high"),
+])
+def test_load_policy_validates_effective_thresholds(tmp_path, thresholds, message):
+    _write_config(tmp_path, f"[policy.thresholds]\n{thresholds}\n")
+
+    with pytest.raises(ConfigError, match=message):
+        load_policy(tmp_path)
+
+
+@pytest.mark.parametrize("contents, setting", [
+    ("[policy]\nweight = 10", "policy.weight"),
+    ("[policy.weights]\nheaders = 10", "policy.weights.headers"),
+    ("[policy.thresholds]\nlow = 10", "policy.thresholds.low"),
+    ("[policy.limits.extra]", "policy.limits.extra"),
+])
+def test_load_policy_rejects_unknown_settings(tmp_path, contents, setting):
+    _write_config(tmp_path, contents)
+
+    with pytest.raises(ConfigError) as error:
+        load_policy(tmp_path)
+
+    assert str(error.value) == f"Unknown policy setting {setting}"
+
+
+@pytest.mark.parametrize("contents, section", [
+    ("policy = false", "policy"),
+    ("[policy]\nweights = []", "policy.weights"),
+    ('[policy]\nthresholds = "default"', "policy.thresholds"),
+    ("[[policy.limits]]", "policy.limits"),
+])
+def test_load_policy_requires_tables(tmp_path, contents, section):
+    _write_config(tmp_path, contents)
+
+    with pytest.raises(ConfigError) as error:
+        load_policy(tmp_path)
+
+    assert str(error.value) == f"Config section [{section}] must be a table"
 
 
 def _write_config(tmp_path, contents):

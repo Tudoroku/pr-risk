@@ -14,12 +14,7 @@ TEST_FILE_SUFFIXES = (
     "_test.hxx",
     "_test.py",
 )
-CMAKE_BUILD_FILE_SCORE = 25
-HEADER_API_FILE_SCORE = 25
-PER_SOURCE_FILE_SCORE = 5
-MAX_SOURCE_FILE_SCORE = 25
 DIRECTORY_RISK_SCORE = 10
-MISSING_TESTS_SCORE = 25
 LARGE_DIFF_SCORE_100 = 10
 LARGE_DIFF_SCORE_300 = 20
 LARGE_DIFF_SCORE_700 = 30
@@ -28,19 +23,43 @@ MANY_FILES_SCORE_25 = 25
 CMAKE_PATCH_SIGNAL_SCORE = 15
 SENSITIVE_CMAKE_PATCH_SIGNAL_SCORE = 20
 API_PATCH_SIGNAL_SCORE = 15
-BUILD_FAILURE_SCORE = 30
-TEST_FAILURE_SCORE = 25
-BUILD_TIMEOUT_SCORE = 20
-TEST_TIMEOUT_SCORE = 20
 MAX_RISK_SCORE = 100
-LOW_RISK_MAX_SCORE = 39
-MEDIUM_RISK_MAX_SCORE = 69
 SENSITIVE_CMAKE_SIGNALS = {
     "Library target changed",
     "Executable target changed",
     "Link dependencies changed",
     "Package dependency changed",
 }
+
+
+@dataclass(frozen=True)
+class RiskWeights:
+    cmake: int = 25
+    header_api: int = 25
+    source_file: int = 5
+    missing_tests: int = 25
+    build_failure: int = 30
+    test_failure: int = 25
+    build_timeout: int = 20
+    test_timeout: int = 20
+
+
+@dataclass(frozen=True)
+class RiskThresholds:
+    medium: int = 40
+    high: int = 70
+
+
+@dataclass(frozen=True)
+class RiskLimits:
+    max_source_score: int = 25
+
+
+@dataclass(frozen=True)
+class RiskPolicy:
+    weights: RiskWeights = RiskWeights()
+    thresholds: RiskThresholds = RiskThresholds()
+    limits: RiskLimits = RiskLimits()
 
 
 @dataclass(frozen=True)
@@ -56,18 +75,20 @@ def calculate_risk(
     cmake_signals: list[str] | None = None,
     api_signals: list[str] | None = None,
     execution_result: object | None = None,
+    *,
+    policy: RiskPolicy = RiskPolicy(),
 ) -> RiskResult:
     reasons: list[str] = []
     score = 0
 
     if not changed_files:
-        execution_score, execution_reasons = _execution_score(execution_result)
+        execution_score, execution_reasons = _execution_score(execution_result, policy.weights)
         score += execution_score
         reasons.append("No changed files")
         reasons.extend(execution_reasons)
 
         score = min(score, MAX_RISK_SCORE)
-        return RiskResult(score=score, level=_risk_level(score), reasons=reasons)
+        return RiskResult(score=score, level=_risk_level(score, policy.thresholds), reasons=reasons)
 
     if all(_is_documentation_file(path) for path in changed_files):
         return RiskResult(
@@ -77,16 +98,16 @@ def calculate_risk(
         )
 
     if any(_is_cmake_file(path) for path in changed_files):
-        score += CMAKE_BUILD_FILE_SCORE
+        score += policy.weights.cmake
         reasons.append("Build system files changed")
 
     if any(_is_header_file(path) for path in changed_files):
-        score += HEADER_API_FILE_SCORE
+        score += policy.weights.header_api
         reasons.append("Header/API files changed")
 
     source_count = sum(1 for path in changed_files if _is_source_file(path))
     if source_count:
-        source_score = min(source_count * PER_SOURCE_FILE_SCORE, MAX_SOURCE_FILE_SCORE)
+        source_score = min(source_count * policy.weights.source_file, policy.limits.max_source_score)
         score += source_score
         reasons.append("Source implementation files changed")
 
@@ -107,7 +128,7 @@ def calculate_risk(
         reasons.append("Vendor/dependency files changed")
 
     if not any(_is_test_file(path) for path in changed_files):
-        score += MISSING_TESTS_SCORE
+        score += policy.weights.missing_tests
         reasons.append("No test files changed")
 
     if cmake_signals:
@@ -133,7 +154,7 @@ def calculate_risk(
             score += files_score
             reasons.append(f"Many files changed: {diff_stats.files_changed} files")
 
-    execution_score, execution_reasons = _execution_score(execution_result)
+    execution_score, execution_reasons = _execution_score(execution_result, policy.weights)
     score += execution_score
     reasons.extend(execution_reasons)
 
@@ -141,7 +162,7 @@ def calculate_risk(
         reasons.append("Only low-risk files changed")
 
     score = min(score, MAX_RISK_SCORE)
-    return RiskResult(score=score, level=_risk_level(score), reasons=reasons)
+    return RiskResult(score=score, level=_risk_level(score, policy.thresholds), reasons=reasons)
 
 
 def _is_cmake_file(path: str) -> bool:
@@ -213,7 +234,10 @@ def _files_changed_score(files_changed: int) -> int:
     return 0
 
 
-def _execution_score(execution_result: object | None) -> tuple[int, list[str]]:
+def _execution_score(
+    execution_result: object | None,
+    weights: RiskWeights,
+) -> tuple[int, list[str]]:
     if execution_result is None:
         return 0, []
 
@@ -224,18 +248,18 @@ def _execution_score(execution_result: object | None) -> tuple[int, list[str]]:
 
     if build_result is not None:
         if _command_timed_out(build_result):
-            score += BUILD_TIMEOUT_SCORE
+            score += weights.build_timeout
             reasons.append("Build command timed out")
         elif _command_failed(build_result):
-            score += BUILD_FAILURE_SCORE
+            score += weights.build_failure
             reasons.append("Build failed")
 
     if test_result is not None:
         if _command_timed_out(test_result):
-            score += TEST_TIMEOUT_SCORE
+            score += weights.test_timeout
             reasons.append("Test command timed out")
         elif _command_failed(test_result):
-            score += TEST_FAILURE_SCORE
+            score += weights.test_failure
             reasons.append("Tests failed")
 
     return score, reasons
@@ -250,11 +274,9 @@ def _command_failed(command_result: object) -> bool:
     return exit_code is not None and exit_code != 0
 
 
-def _risk_level(score: int) -> str:
-    if score == 0:
+def _risk_level(score: int, thresholds: RiskThresholds) -> str:
+    if score < thresholds.medium:
         return "LOW"
-    if score <= LOW_RISK_MAX_SCORE:
-        return "LOW"
-    if score <= MEDIUM_RISK_MAX_SCORE:
+    if score < thresholds.high:
         return "MEDIUM"
     return "HIGH"
