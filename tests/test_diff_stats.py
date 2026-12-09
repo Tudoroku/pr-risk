@@ -49,3 +49,19 @@ def test_parse_numstat_file_path_containing_spaces():
         total_churn=3,
         binary_files_changed=0,
     )
+
+
+def test_parse_numstat_nul_delimited_handles_renames_binary_and_unusual_paths():
+    numstat = (
+        "12\t3\tsrc/file with spaces.cpp\0"
+        "2\t1\t\0src/old b/name.cpp\0src/new café/name.cpp\0"
+        "0\t0\t\0include/a.hpp\0include/b.hpp\0"
+        "-\t-\t\0assets/old.png\0assets/new.png\0"
+    )
+    assert parse_numstat(numstat) == DiffStats(
+        files_changed=4,
+        lines_added=14,
+        lines_deleted=4,
+        total_churn=18,
+        binary_files_changed=1,
+    )

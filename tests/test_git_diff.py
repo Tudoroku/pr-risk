@@ -40,16 +40,18 @@ def test_get_changed_files_detects_local_modified_tracked_file(tmp_path):
 
 
 def test_get_diff_numstat_runs_git_diff_numstat(monkeypatch):
-    completed = Mock(stdout="2\t1\tsrc/widget.cpp\n")
+    completed = Mock(stdout="2\t1\tsrc/widget.cpp\0")
     run = Mock(return_value=completed)
     monkeypatch.setattr(git_diff.subprocess, "run", run)
 
-    assert get_diff_numstat("repo-path", "main") == "2\t1\tsrc/widget.cpp\n"
+    assert get_diff_numstat("repo-path", "main") == "2\t1\tsrc/widget.cpp\0"
     run.assert_called_once_with(
-        ["git", "-C", "repo-path", "diff", "--numstat", "main"],
+        ["git", "-C", "repo-path", "-c", "core.quotePath=false", "diff", "--numstat", "-z", "main", "--"],
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
 
 
@@ -167,8 +169,53 @@ def test_get_diff_patch_command_uses_unified_zero_and_base_ref(monkeypatch):
 
     assert get_diff_patch("repo-path", "main") == "patch output"
     run.assert_called_once_with(
-        ["git", "-C", "repo-path", "diff", "--unified=0", "main"],
+        ["git", "-C", "repo-path", "-c", "core.quotePath=false", "diff", "--unified=0", "main", "--"],
         check=True,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
     )
+
+
+def test_git_diff_handles_renames_deletions_spaces_and_unicode(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test User")
+
+    old_file = repo / "src" / "old name.cpp"
+    old_file.parent.mkdir()
+    old_file.write_text("int a() { return 1; }\nint b() { return 2; }\n", encoding="utf-8")
+
+    deleted_file = repo / "src" / "remove_me.cpp"
+    deleted_file.write_text("int gone() { return 0; }\n", encoding="utf-8")
+
+    unicode_file = repo / "include" / "café b" / "header.hpp"
+    unicode_file.parent.mkdir(parents=True)
+    unicode_file.write_text("class Cafe;\n", encoding="utf-8")
+
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "initial")
+
+    # Rename with modification, delete one file, edit unicode/space/" b/" path
+    new_file = repo / "src" / "new name.cpp"
+    _git(repo, "mv", "src/old name.cpp", "src/new name.cpp")
+    new_file.write_text("int a() { return 1; }\nint b() { return 3; }\n", encoding="utf-8")
+    _git(repo, "rm", "src/remove_me.cpp")
+    unicode_file.write_text("class Cafe;\nvoid brew();\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+
+    changed = get_changed_files(str(repo), "main")
+    numstat = get_diff_numstat(str(repo), "main")
+    patch = get_diff_patch(str(repo), "main")
+
+    assert sorted(changed) == [
+        "include/café b/header.hpp",
+        "src/new name.cpp",
+        "src/remove_me.cpp",
+    ]
+    assert "\0" in numstat
+    assert "include/café b/header.hpp" in patch
+    assert "+void brew();" in patch
