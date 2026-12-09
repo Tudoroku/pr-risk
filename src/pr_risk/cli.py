@@ -104,26 +104,23 @@ def _run_analyze(
     config_ref: str | None = None,
 ) -> int:
     try:
-        if diff_mode == "merge-base":
-            diff_metadata = git_diff.resolve_diff_metadata(
-                repo=repo, base=base, head=head, diff_mode=diff_mode
-            )
+        diff_metadata = git_diff.resolve_diff_metadata(
+            repo=repo, base=base, head=head, diff_mode=diff_mode
+        )
+        if diff_metadata is not None:
             changed_files = git_diff.get_changed_files(
-                repo=repo, base=base, head=head, diff_mode=diff_mode
+                repo=repo, base=base, metadata=diff_metadata
             )
             numstat_text = git_diff.get_diff_numstat(
-                repo=repo, base=base, head=head, diff_mode=diff_mode
+                repo=repo, base=base, metadata=diff_metadata
             )
             patch_text = git_diff.get_diff_patch(
-                repo=repo, base=base, head=head, diff_mode=diff_mode
+                repo=repo, base=base, metadata=diff_metadata
             )
         else:
             changed_files = git_diff.get_changed_files(repo=repo, base=base)
             numstat_text = git_diff.get_diff_numstat(repo=repo, base=base)
             patch_text = git_diff.get_diff_patch(repo=repo, base=base)
-            diff_metadata = git_diff.resolve_diff_metadata(
-                repo=repo, base=base, head=head, diff_mode=diff_mode
-            )
     except git_diff.GitDiffError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -134,12 +131,20 @@ def _run_analyze(
     execution_result = None
     repo_path = Path(repo)
 
+    resolved_config_sha = None
+    if config_ref is not None and diff_metadata is not None:
+        if config_ref == diff_metadata.base_ref:
+            resolved_config_sha = diff_metadata.base_sha
+        elif config_ref == diff_metadata.head_ref and diff_metadata.head_sha is not None:
+            resolved_config_sha = diff_metadata.head_sha
+
     try:
         policy, execution_config, config_source = config.load_analysis_config_with_source(
             repo_path,
             include_execution=run_checks or (ci and fail_on is None),
             config_path=Path(config_path) if config_path is not None else None,
             config_ref=config_ref,
+            resolved_config_sha=resolved_config_sha,
         )
     except config.ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -147,6 +152,12 @@ def _run_analyze(
 
     if run_checks:
         assert execution_config is not None
+        if diff_mode == "merge-base" and diff_metadata is not None and diff_metadata.head_sha is not None:
+            try:
+                git_diff.verify_checkout_matches_commit(repo=repo, expected_sha=diff_metadata.head_sha)
+            except git_diff.GitDiffError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
         if executor is not None:
             execution_config = replace(execution_config, executor=executor)
         try:

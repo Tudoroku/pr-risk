@@ -214,6 +214,7 @@ def test_git_diff_handles_renames_deletions_spaces_and_unicode(tmp_path):
     assert sorted(changed) == [
         "include/café b/header.hpp",
         "src/new name.cpp",
+        "src/old name.cpp",
         "src/remove_me.cpp",
     ]
     assert "\0" in numstat
@@ -308,3 +309,73 @@ def test_merge_base_mode_supports_explicit_head_ref_and_errors_on_unrelated_hist
 
     with pytest.raises(GitDiffError):
         git_diff.resolve_diff_metadata(str(repo), "main", head="orphan-branch", diff_mode="merge-base")
+
+
+def test_rename_public_header_to_docs_retains_source_and_destination_paths(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test User")
+
+    header = repo / "include" / "api.hpp"
+    header.parent.mkdir()
+    header.write_text("class PublicApi;\nvoid compute(int value);\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "add public header")
+
+    (repo / "docs").mkdir()
+    _git(repo, "mv", "include/api.hpp", "docs/api.md")
+    _git(repo, "commit", "-m", "rename header to docs")
+
+    changed = get_changed_files(str(repo), "HEAD~1", head="HEAD", diff_mode="merge-base")
+    assert changed == ["include/api.hpp", "docs/api.md"]
+
+
+def test_diff_collection_reuses_resolved_metadata_shas_without_reresolving(monkeypatch):
+    seen_cmds = []
+
+    def fake_run(cmd, **kwargs):
+        seen_cmds.append(cmd)
+        if "--name-status" in cmd:
+            return Mock(stdout="M\0src/widget.cpp\0")
+        if "--numstat" in cmd:
+            return Mock(stdout="1\t0\tsrc/widget.cpp\0")
+        return Mock(stdout="")
+
+    monkeypatch.setattr(git_diff.subprocess, "run", fake_run)
+
+    wt_meta = git_diff.DiffMetadata(
+        diff_mode="working-tree",
+        base_ref="main",
+        base_sha="a" * 40,
+        head_ref=None,
+        head_sha="b" * 40,
+        merge_base_sha=None,
+    )
+    assert get_changed_files("repo", "main", metadata=wt_meta) == ["src/widget.cpp"]
+    assert get_diff_numstat("repo", "main", metadata=wt_meta) == "1\t0\tsrc/widget.cpp\0"
+    assert get_diff_patch("repo", "main", metadata=wt_meta) == ""
+
+    assert all("rev-parse" not in cmd and "merge-base" not in cmd for cmd in seen_cmds)
+    assert seen_cmds[0][-2:] == ["a" * 40, "--"]
+    assert seen_cmds[1][-2:] == ["a" * 40, "--"]
+    assert seen_cmds[2][-2:] == ["a" * 40, "--"]
+
+    seen_cmds.clear()
+    mb_meta = git_diff.DiffMetadata(
+        diff_mode="merge-base",
+        base_ref="main",
+        base_sha="a" * 40,
+        head_ref="feature",
+        head_sha="b" * 40,
+        merge_base_sha="c" * 40,
+    )
+    assert get_changed_files("repo", "main", metadata=mb_meta) == ["src/widget.cpp"]
+    assert get_diff_numstat("repo", "main", metadata=mb_meta) == "1\t0\tsrc/widget.cpp\0"
+    assert get_diff_patch("repo", "main", metadata=mb_meta) == ""
+
+    assert all("rev-parse" not in cmd and "merge-base" not in cmd for cmd in seen_cmds)
+    assert seen_cmds[0][-3:] == ["c" * 40, "b" * 40, "--"]
+    assert seen_cmds[1][-3:] == ["c" * 40, "b" * 40, "--"]
+    assert seen_cmds[2][-3:] == ["c" * 40, "b" * 40, "--"]

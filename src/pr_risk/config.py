@@ -57,6 +57,7 @@ def load_analysis_config_with_source(
     include_execution: bool,
     config_path: Path | None = None,
     config_ref: str | None = None,
+    resolved_config_sha: str | None = None,
 ) -> tuple[RiskPolicy, ExecutionConfig | None, ConfigSource]:
     """Load and validate policy and active execution settings from checkout, file, or Git ref."""
     if config_path is not None and config_ref is not None:
@@ -65,7 +66,9 @@ def load_analysis_config_with_source(
     if config_path is not None:
         config_data, source = _read_explicit_config_file(config_path)
     elif config_ref is not None:
-        config_data, source = _read_config_from_ref(repo_path, config_ref)
+        config_data, source = _read_config_from_ref(
+            repo_path, config_ref, resolved_sha=resolved_config_sha
+        )
     else:
         config_data, source = _read_checkout_config(repo_path)
 
@@ -120,10 +123,16 @@ def _read_explicit_config_file(config_path: Path) -> tuple[dict[str, object], Co
         raise ConfigError(f"Could not read {config_path}: {exc.strerror}") from exc
 
 
-def _read_config_from_ref(repo_path: Path, config_ref: str) -> tuple[dict[str, object], ConfigSource]:
+def _read_config_from_ref(
+    repo_path: Path,
+    config_ref: str,
+    *,
+    resolved_sha: str | None = None,
+) -> tuple[dict[str, object], ConfigSource]:
     location = f"{config_ref}:.pr-risk.toml"
+    lookup_ref = resolved_sha or config_ref
     try:
-        commit_sha, raw_bytes = git_diff.read_file_at_ref(str(repo_path), config_ref, ".pr-risk.toml")
+        commit_sha, raw_bytes = git_diff.read_file_at_ref(str(repo_path), lookup_ref, ".pr-risk.toml")
     except git_diff.GitDiffError as exc:
         raise ConfigError(f"Could not read {location}: {exc}") from exc
 

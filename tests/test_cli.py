@@ -153,20 +153,35 @@ def test_analyze_format_json_prints_valid_json(monkeypatch, capsys):
         binary_files_changed=0,
     )
 
-    monkeypatch.setattr(cli.git_diff, "get_changed_files", lambda repo, base: ["src/foo.cpp"])
-    monkeypatch.setattr(cli.git_diff, "get_diff_numstat", lambda repo, base: "120\t30\tsrc/foo.cpp\n")
-    monkeypatch.setattr(cli.git_diff, "get_diff_patch", lambda repo, base: "patch text")
+    expected_metadata = git_diff.DiffMetadata(
+        diff_mode="working-tree",
+        base_ref="main",
+        base_sha="1" * 40,
+        head_ref=None,
+        head_sha="2" * 40,
+        merge_base_sha=None,
+    )
+    seen_metadata = []
+
+    monkeypatch.setattr(
+        cli.git_diff,
+        "get_changed_files",
+        lambda repo, base, *, metadata=None: (seen_metadata.append(metadata), ["src/foo.cpp"])[1],
+    )
+    monkeypatch.setattr(
+        cli.git_diff,
+        "get_diff_numstat",
+        lambda repo, base, *, metadata=None: (seen_metadata.append(metadata), "120\t30\tsrc/foo.cpp\n")[1],
+    )
+    monkeypatch.setattr(
+        cli.git_diff,
+        "get_diff_patch",
+        lambda repo, base, *, metadata=None: (seen_metadata.append(metadata), "patch text")[1],
+    )
     monkeypatch.setattr(
         cli.git_diff,
         "resolve_diff_metadata",
-        lambda **kwargs: git_diff.DiffMetadata(
-            diff_mode="working-tree",
-            base_ref="main",
-            base_sha="1" * 40,
-            head_ref=None,
-            head_sha="2" * 40,
-            merge_base_sha=None,
-        ),
+        lambda **kwargs: expected_metadata,
     )
     monkeypatch.setattr(cli.diff_stats, "parse_numstat", lambda numstat_text: stats)
     monkeypatch.setattr(cli.cmake_analysis, "analyze_cmake_changes", lambda patch_text: ["Link dependencies changed"])
@@ -454,10 +469,10 @@ def test_analyze_uses_default_repo_and_base(monkeypatch):
 
 
 def test_analyze_returns_non_zero_for_expected_git_error(monkeypatch, capsys):
-    def fake_get_changed_files(repo, base):
+    def fake_resolve_diff_metadata(**kwargs):
         raise git_diff.GitDiffError("not a git repository")
 
-    monkeypatch.setattr(cli.git_diff, "get_changed_files", fake_get_changed_files)
+    monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", fake_resolve_diff_metadata)
 
     exit_code = cli.app(["analyze", "--repo", "missing", "--base", "main"])
 
@@ -1701,3 +1716,188 @@ def test_analyze_trusted_config_blocks_pr_policy_and_command_tampering(monkeypat
         "location": str(external_cfg),
         "commit_sha": None,
     }
+
+
+def test_analyze_merge_base_run_checks_rejects_mismatched_head_and_dirty_checkout(
+    monkeypatch, tmp_path, capsys
+):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for cmd in (
+        ["init", "-b", "main"],
+        ["config", "user.email", "test@example.com"],
+        ["config", "user.name", "Test User"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True, capture_output=True)
+
+    (repo / ".pr-risk.toml").write_text('[commands]\nbuild = "echo build"\n', encoding="utf-8")
+    (repo / "src").mkdir()
+    (repo / "src" / "app.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "initial"], check=True, capture_output=True)
+
+    subprocess.run(["git", "-C", str(repo), "checkout", "-b", "feature"], check=True, capture_output=True)
+    (repo / "src" / "app.cpp").write_text("int main() { return 1; }\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "feature commit"], check=True, capture_output=True)
+
+    monkeypatch.setattr(
+        cli.runner,
+        "run_execution_checks",
+        lambda *args, **kwargs: pytest.fail("checks must not run on mismatched or dirty checkout"),
+    )
+
+    # 1. Checked out on main while analyzing --head feature must be rejected
+    subprocess.run(["git", "-C", str(repo), "checkout", "main"], check=True, capture_output=True)
+    exit_code = cli.app(
+        [
+            "analyze",
+            "--repo",
+            str(repo),
+            "--base",
+            "main",
+            "--head",
+            "feature",
+            "--diff-mode",
+            "merge-base",
+            "--run-checks",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert captured.out == ""
+    assert "does not match analyzed head" in captured.err
+
+    # 2. Checked out on feature with uncommitted tracked modifications must be rejected
+    subprocess.run(["git", "-C", str(repo), "checkout", "feature"], check=True, capture_output=True)
+    (repo / "src" / "app.cpp").write_text("int main() { return 999; }\n", encoding="utf-8")
+    exit_code2 = cli.app(
+        [
+            "analyze",
+            "--repo",
+            str(repo),
+            "--base",
+            "main",
+            "--diff-mode",
+            "merge-base",
+            "--run-checks",
+        ]
+    )
+    captured2 = capsys.readouterr()
+    assert exit_code2 == 1
+    assert captured2.out == ""
+    assert "uncommitted tracked changes" in captured2.err
+
+
+def test_analyze_rename_public_header_to_docs_does_not_conceal_risk(tmp_path, capsys):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for cmd in (
+        ["init", "-b", "main"],
+        ["config", "user.email", "test@example.com"],
+        ["config", "user.name", "Test User"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True, capture_output=True)
+
+    (repo / "include").mkdir()
+    (repo / "include" / "api.hpp").write_text("class PublicApi;\nvoid run();\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "add header"], check=True, capture_output=True)
+
+    subprocess.run(["git", "-C", str(repo), "checkout", "-b", "rename-hide"], check=True, capture_output=True)
+    (repo / "docs").mkdir()
+    subprocess.run(["git", "-C", str(repo), "mv", "include/api.hpp", "docs/api.md"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "rename header to docs"], check=True, capture_output=True)
+
+    exit_code = cli.app(
+        [
+            "analyze",
+            "--repo",
+            str(repo),
+            "--base",
+            "main",
+            "--diff-mode",
+            "merge-base",
+            "--format",
+            "json",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert payload["changed_files"] == ["include/api.hpp", "docs/api.md"]
+    assert "Only documentation files changed" not in payload["reasons"]
+    assert "Header/API files changed" in payload["reasons"]
+    assert "Public API directory changed" in payload["reasons"]
+    assert payload["score"] >= 60
+    assert payload["level"] in {"MEDIUM", "HIGH"}
+
+
+def test_analyze_resolves_commit_metadata_once_and_reuses_immutable_shas(monkeypatch, tmp_path, capsys):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for cmd in (
+        ["init", "-b", "main"],
+        ["config", "user.email", "test@example.com"],
+        ["config", "user.name", "Test User"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True, capture_output=True)
+
+    (repo / ".pr-risk.toml").write_text("[policy.weights]\ncmake = 25\n", encoding="utf-8")
+    (repo / "src").mkdir()
+    (repo / "src" / "a.cpp").write_text("int a() { return 1; }\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "base"], check=True, capture_output=True)
+
+    subprocess.run(["git", "-C", str(repo), "checkout", "-b", "topic"], check=True, capture_output=True)
+    (repo / "src" / "a.cpp").write_text("int a() { return 2; }\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "topic"], check=True, capture_output=True)
+
+    real_run = git_diff.subprocess.run
+    recorded_cmds = []
+
+    def spy_run(cmd, *args, **kwargs):
+        recorded_cmds.append(cmd)
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(git_diff.subprocess, "run", spy_run)
+
+    exit_code = cli.app(
+        [
+            "analyze",
+            "--repo",
+            str(repo),
+            "--base",
+            "main",
+            "--head",
+            "topic",
+            "--diff-mode",
+            "merge-base",
+            "--config-ref",
+            "main",
+            "--format",
+            "json",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    payload = json.loads(captured.out)
+    base_sha = payload["metadata"]["base_sha"]
+    head_sha = payload["metadata"]["head_sha"]
+    merge_base_sha = payload["metadata"]["merge_base_sha"]
+
+    merge_base_calls = [cmd for cmd in recorded_cmds if "merge-base" in cmd]
+    diff_calls = [cmd for cmd in recorded_cmds if "diff" in cmd]
+    assert len(merge_base_calls) == 1
+    assert len(diff_calls) == 3
+    for diff_cmd in diff_calls:
+        assert diff_cmd[-3:] == [merge_base_sha, head_sha, "--"]
+    assert payload["metadata"]["config_source"]["commit_sha"] == base_sha

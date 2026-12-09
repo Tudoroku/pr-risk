@@ -134,15 +134,84 @@ def _diff_revision_args(
     *,
     head: str | None = None,
     diff_mode: str = "working-tree",
+    metadata: DiffMetadata | None = None,
 ) -> list[str]:
+    if metadata is not None:
+        return _revision_args_from_metadata(metadata)
     if diff_mode == "working-tree":
         return [base]
     if diff_mode == "merge-base":
-        metadata = resolve_diff_metadata(repo, base, head=head, diff_mode=diff_mode)
-        assert metadata.merge_base_sha is not None
-        assert metadata.head_sha is not None
-        return [metadata.merge_base_sha, metadata.head_sha]
+        resolved = resolve_diff_metadata(repo, base, head=head, diff_mode=diff_mode)
+        return _revision_args_from_metadata(resolved)
     raise ValueError(f"Unsupported diff mode: {diff_mode}")
+
+
+def _revision_args_from_metadata(metadata: DiffMetadata) -> list[str]:
+    if metadata.diff_mode == "working-tree":
+        return [metadata.base_sha]
+    if metadata.diff_mode == "merge-base":
+        if metadata.merge_base_sha is None or metadata.head_sha is None:
+            raise GitDiffError("merge-base metadata is incomplete")
+        return [metadata.merge_base_sha, metadata.head_sha]
+    raise ValueError(f"Unsupported diff mode: {metadata.diff_mode}")
+
+
+def verify_checkout_matches_commit(repo: str, expected_sha: str) -> None:
+    """Verify the execution checkout HEAD equals expected_sha with no tracked modifications."""
+    current_head = _rev_parse_commit(repo, "HEAD")
+    if current_head != expected_sha:
+        raise GitDiffError(
+            f"cannot run checks: checked-out HEAD ({current_head}) does not match analyzed head ({expected_sha})"
+        )
+
+    status_output = _run_git(repo, ["status", "--porcelain", "--untracked-files=no"])
+    if status_output.strip():
+        raise GitDiffError(
+            "cannot run checks in merge-base mode: checkout has uncommitted tracked changes"
+        )
+
+
+def _parse_name_status_z(output: str) -> list[str]:
+    if not output:
+        return []
+    if "\0" not in output:
+        return [line.strip() for line in output.splitlines() if line.strip()]
+
+    tokens = output.split("\0")
+    changed: list[str] = []
+    seen: set[str] = set()
+
+    def _add(path: str) -> None:
+        if path and path not in seen:
+            seen.add(path)
+            changed.append(path)
+
+    index = 0
+    while index < len(tokens):
+        status = tokens[index]
+        if not status:
+            index += 1
+            continue
+
+        if status.startswith("R"):
+            # Rename record: R<score>\0<old_path>\0<new_path>\0
+            # Retain both source and destination paths so renames cannot conceal risk.
+            if index + 2 < len(tokens):
+                _add(tokens[index + 1])
+                _add(tokens[index + 2])
+            index += 3
+        elif status.startswith("C"):
+            # Copy record: C<score>\0<old_path>\0<new_path>\0
+            if index + 2 < len(tokens):
+                _add(tokens[index + 2])
+            index += 3
+        else:
+            # Standard record: <status>\0<path>\0
+            if index + 1 < len(tokens):
+                _add(tokens[index + 1])
+            index += 2
+
+    return changed
 
 
 def get_changed_files(
@@ -151,12 +220,13 @@ def get_changed_files(
     *,
     head: str | None = None,
     diff_mode: str = "working-tree",
+    metadata: DiffMetadata | None = None,
 ) -> list[str]:
-    revisions = _diff_revision_args(repo, base, head=head, diff_mode=diff_mode)
-    output = _run_git(repo, ["diff", "--name-only", "-z", *revisions, "--"])
-    if "\0" in output:
-        return [entry for entry in output.split("\0") if entry]
-    return [line.strip() for line in output.splitlines() if line.strip()]
+    revisions = _diff_revision_args(
+        repo, base, head=head, diff_mode=diff_mode, metadata=metadata
+    )
+    output = _run_git(repo, ["diff", "--name-status", "-z", *revisions, "--"])
+    return _parse_name_status_z(output)
 
 
 def get_diff_numstat(
@@ -165,8 +235,11 @@ def get_diff_numstat(
     *,
     head: str | None = None,
     diff_mode: str = "working-tree",
+    metadata: DiffMetadata | None = None,
 ) -> str:
-    revisions = _diff_revision_args(repo, base, head=head, diff_mode=diff_mode)
+    revisions = _diff_revision_args(
+        repo, base, head=head, diff_mode=diff_mode, metadata=metadata
+    )
     return _run_git(repo, ["diff", "--numstat", "-z", *revisions, "--"])
 
 
@@ -176,6 +249,9 @@ def get_diff_patch(
     *,
     head: str | None = None,
     diff_mode: str = "working-tree",
+    metadata: DiffMetadata | None = None,
 ) -> str:
-    revisions = _diff_revision_args(repo, base, head=head, diff_mode=diff_mode)
+    revisions = _diff_revision_args(
+        repo, base, head=head, diff_mode=diff_mode, metadata=metadata
+    )
     return _run_git(repo, ["diff", "--unified=0", *revisions, "--"])
