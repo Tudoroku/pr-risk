@@ -1,3 +1,4 @@
+from pr_risk.config import ConfigSource
 from pr_risk.diff_stats import DiffStats
 from pr_risk.git_diff import DiffMetadata
 from pr_risk.risk import RiskResult
@@ -24,6 +25,7 @@ def render_markdown_report(
     recommendation: str,
     *,
     diff_metadata: DiffMetadata | None = None,
+    config_source: ConfigSource | None = None,
 ) -> str:
     lines = [
         "## PR Risk Report",
@@ -32,9 +34,9 @@ def render_markdown_report(
         f"**Recommendation:** {_format_recommendation(recommendation)}",
     ]
 
-    if diff_metadata is not None:
+    if diff_metadata is not None or config_source is not None:
         lines.extend(["", "### Analysis Metadata"])
-        lines.extend(_analysis_metadata_lines(diff_metadata))
+        lines.extend(_analysis_metadata_lines(diff_metadata, config_source))
 
     lines.extend(["", "### Reasons"])
 
@@ -63,19 +65,40 @@ def render_markdown_report(
     return "\n".join(lines) + "\n"
 
 
-def _analysis_metadata_lines(diff_metadata: DiffMetadata) -> list[str]:
-    lines = [
-        f"- Diff mode: `{diff_metadata.diff_mode}`",
-        f"- Base: `{diff_metadata.base_ref}` (`{diff_metadata.base_sha}`)",
-    ]
-    if diff_metadata.diff_mode == "merge-base":
-        lines.append(f"- Head: `{diff_metadata.head_ref}` (`{diff_metadata.head_sha}`)")
-        lines.append(f"- Merge base: `{diff_metadata.merge_base_sha}`")
-    elif diff_metadata.head_sha is not None:
-        lines.append(f"- Head: working tree (`HEAD` `{diff_metadata.head_sha}`)")
-    else:
-        lines.append("- Head: working tree")
+def _analysis_metadata_lines(
+    diff_metadata: DiffMetadata | None,
+    config_source: ConfigSource | None = None,
+) -> list[str]:
+    lines: list[str] = []
+    if diff_metadata is not None:
+        lines.extend(
+            [
+                f"- Diff mode: `{diff_metadata.diff_mode}`",
+                f"- Base: `{diff_metadata.base_ref}` (`{diff_metadata.base_sha}`)",
+            ]
+        )
+        if diff_metadata.diff_mode == "merge-base":
+            lines.append(f"- Head: `{diff_metadata.head_ref}` (`{diff_metadata.head_sha}`)")
+            lines.append(f"- Merge base: `{diff_metadata.merge_base_sha}`")
+        elif diff_metadata.head_sha is not None:
+            lines.append(f"- Head: working tree (`HEAD` `{diff_metadata.head_sha}`)")
+        else:
+            lines.append("- Head: working tree")
+    if config_source is not None:
+        lines.append(f"- Config source: {_format_config_source(config_source)}")
     return lines
+
+
+def _format_config_source(config_source: ConfigSource) -> str:
+    parts = [f"`{config_source.kind}`"]
+    details = []
+    if config_source.location:
+        details.append(f"`{config_source.location}`")
+    if config_source.commit_sha:
+        details.append(f"`{config_source.commit_sha}`")
+    if details:
+        parts.append(f"({', '.join(details)})")
+    return " ".join(parts)
 
 
 def _format_recommendation(recommendation: str) -> str:

@@ -1,3 +1,4 @@
+from pr_risk.config import ConfigSource
 from pr_risk.diff_stats import DiffStats
 from pr_risk.git_diff import DiffMetadata
 from pr_risk.report import print_report
@@ -300,7 +301,12 @@ def test_print_report_outputs_analysis_metadata_when_provided(capsys):
         merge_base_sha="c" * 40,
     )
 
-    print_report(["src/widget.cpp"], risk, diff_metadata=metadata)
+    print_report(
+        ["src/widget.cpp"],
+        risk,
+        diff_metadata=metadata,
+        config_source=ConfigSource(kind="git-ref", location="origin/main:.pr-risk.toml", commit_sha="a" * 40),
+    )
 
     output = capsys.readouterr().out
     assert "Analysis Metadata:" in output
@@ -308,6 +314,7 @@ def test_print_report_outputs_analysis_metadata_when_provided(capsys):
     assert f"- Base: origin/main ({'a' * 40})" in output
     assert f"- Head: HEAD ({'b' * 40})" in output
     assert f"- Merge base: {'c' * 40}" in output
+    assert f"- Config source: git-ref (origin/main:.pr-risk.toml, {'a' * 40})" in output
 
 
 def _command_result(

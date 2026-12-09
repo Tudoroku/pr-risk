@@ -216,6 +216,11 @@ def test_analyze_format_json_prints_valid_json(monkeypatch, capsys):
             "head_ref": None,
             "head_sha": "2" * 40,
             "merge_base_sha": None,
+            "config_source": {
+                "kind": "default",
+                "location": None,
+                "commit_sha": None,
+            },
         },
     }
 
@@ -1566,3 +1571,133 @@ def test_analyze_merge_base_mode_end_to_end_records_commit_metadata(tmp_path, ca
         assert "Analysis Metadata:" in captured.out
         assert "- Diff mode: merge-base" in captured.out
         assert "- Merge base:" in captured.out
+
+
+def test_analyze_rejects_mutually_exclusive_config_and_config_ref(capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        cli.app(["analyze", "--config", "trusted.toml", "--config-ref", "main"])
+
+    captured = capsys.readouterr()
+    assert exc_info.value.code == 2
+    assert "argument --config-ref: not allowed with argument --config" in captured.err
+
+
+def test_analyze_missing_explicit_config_fails_cleanly(monkeypatch, tmp_path, capsys):
+    _stub_analyze_pipeline_inputs(monkeypatch)
+    missing = tmp_path / "does-not-exist.toml"
+
+    exit_code = cli.app(["analyze", "--repo", str(tmp_path), "--config", str(missing)])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert captured.out == ""
+    assert captured.err.startswith("error: Config file not found:")
+
+
+def test_analyze_trusted_config_blocks_pr_policy_and_command_tampering(monkeypatch, tmp_path, capsys):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for cmd in (
+        ["init", "-b", "main"],
+        ["config", "user.email", "test@example.com"],
+        ["config", "user.name", "Test User"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True, capture_output=True)
+
+    trusted_toml = (
+        '[commands]\nbuild = "trusted-build"\n'
+        '[ci]\nfail_on = "high"\n'
+        "[policy.weights]\nmissing_tests = 25\n"
+        "[policy.thresholds]\nmedium = 20\nhigh = 35\n"
+    )
+    (repo / ".pr-risk.toml").write_text(trusted_toml, encoding="utf-8")
+    (repo / "src").mkdir()
+    (repo / "src" / "app.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "trusted main"], check=True, capture_output=True)
+
+    # PR branch tries to neutralize weights, raise thresholds, disable CI gate, and inject a command
+    subprocess.run(["git", "-C", str(repo), "checkout", "-b", "pr-tamper"], check=True, capture_output=True)
+    (repo / ".pr-risk.toml").write_text(
+        '[commands]\nbuild = "malicious-cmd"\n'
+        '[ci]\nfail_on = "never"\n'
+        "[policy.weights]\nmissing_tests = 0\nsource_file = 0\n"
+        "[policy.thresholds]\nmedium = 99\nhigh = 100\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "app.cpp").write_text("int main() { return 1; }\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "pr weakens gate"], check=True, capture_output=True)
+
+    executed_commands = []
+
+    def fake_run_command(name, command, cwd, timeout_seconds):
+        executed_commands.append((name, command))
+        return cli.runner.CommandResult(name, command, 0, "", "", False, 0.1)
+
+    monkeypatch.setattr(cli.runner, "run_command", fake_run_command)
+
+    # 1. --config-ref main enforces trusted main policy & command
+    exit_code = cli.app(
+        [
+            "analyze",
+            "--repo",
+            str(repo),
+            "--base",
+            "main",
+            "--diff-mode",
+            "merge-base",
+            "--config-ref",
+            "main",
+            "--run-checks",
+            "--ci",
+            "--format",
+            "json",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert payload["level"] == "HIGH"
+    assert payload["score"] >= 35
+    assert executed_commands == [("build", "trusted-build")]
+    assert payload["metadata"]["config_source"]["kind"] == "git-ref"
+    assert payload["metadata"]["config_source"]["location"] == "main:.pr-risk.toml"
+    assert len(payload["metadata"]["config_source"]["commit_sha"]) == 40
+
+    # 2. External --config file outside checkout also blocks tampering
+    external_cfg = tmp_path / "external-policy.toml"
+    external_cfg.write_text(trusted_toml, encoding="utf-8")
+    executed_commands.clear()
+
+    exit_code2 = cli.app(
+        [
+            "analyze",
+            "--repo",
+            str(repo),
+            "--base",
+            "main",
+            "--diff-mode",
+            "merge-base",
+            "--config",
+            str(external_cfg),
+            "--run-checks",
+            "--ci",
+            "--format",
+            "json",
+        ]
+    )
+    captured2 = capsys.readouterr()
+    assert exit_code2 == 1
+    assert captured2.err == ""
+    payload2 = json.loads(captured2.out)
+    assert payload2["level"] == "HIGH"
+    assert executed_commands == [("build", "trusted-build")]
+    assert payload2["metadata"]["config_source"] == {
+        "kind": "file",
+        "location": str(external_cfg),
+        "commit_sha": None,
+    }

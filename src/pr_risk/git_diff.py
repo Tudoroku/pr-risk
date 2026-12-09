@@ -42,6 +42,39 @@ def _rev_parse_commit(repo: str, ref: str) -> str:
     return _run_git(repo, ["rev-parse", "--verify", f"{ref}^{{commit}}"]).strip()
 
 
+def read_file_at_ref(repo: str, ref: str, file_path: str) -> tuple[str, bytes | None]:
+    """Read raw bytes of a tracked file from a Git commit ref.
+
+    Returns (resolved_commit_sha, content_bytes_or_None_if_absent).
+    Raises GitDiffError if the repository or ref is invalid, or if the path is not a regular blob.
+    """
+    commit_sha = _rev_parse_commit(repo, ref)
+    tree_output = _run_git(repo, ["ls-tree", "-z", commit_sha, "--", file_path])
+    entries = [entry for entry in tree_output.split("\0") if entry]
+    if not entries:
+        return commit_sha, None
+
+    header = entries[0].split("\t", maxsplit=1)[0]
+    header_parts = header.split()
+    if len(header_parts) < 2 or header_parts[1] != "blob":
+        raise GitDiffError(f"{ref}:{file_path} is not a regular file")
+
+    try:
+        result = subprocess.run(
+            ["git", "-C", repo, "show", f"{commit_sha}:{file_path}"],
+            check=True,
+            capture_output=True,
+        )
+    except FileNotFoundError as exc:
+        raise GitDiffError("git executable was not found") from exc
+    except subprocess.CalledProcessError as exc:
+        stderr = (exc.stderr or b"").decode("utf-8", errors="replace").strip()
+        stdout = (exc.stdout or b"").decode("utf-8", errors="replace").strip()
+        raise GitDiffError(stderr or stdout or f"failed to read {ref}:{file_path}") from exc
+
+    return commit_sha, result.stdout
+
+
 def _try_rev_parse_commit(repo: str, ref: str) -> str | None:
     try:
         return _rev_parse_commit(repo, ref)

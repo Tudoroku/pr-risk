@@ -1,3 +1,4 @@
+from pr_risk.config import ConfigSource
 from pr_risk.diff_stats import DiffStats
 from pr_risk.git_diff import DiffMetadata
 from pr_risk.markdown_report import render_markdown_report
@@ -150,6 +151,7 @@ def test_render_markdown_report_includes_analysis_metadata_when_provided():
         execution_result=None,
         recommendation="normal_review",
         diff_metadata=metadata,
+        config_source=ConfigSource(kind="git-ref", location="origin/main:.pr-risk.toml", commit_sha="a" * 40),
     )
 
     assert "### Analysis Metadata" in output
@@ -157,6 +159,7 @@ def test_render_markdown_report_includes_analysis_metadata_when_provided():
     assert f"- Base: `origin/main` (`{'a' * 40}`)" in output
     assert f"- Head: `HEAD` (`{'b' * 40}`)" in output
     assert f"- Merge base: `{'c' * 40}`" in output
+    assert f"- Config source: `git-ref` (`origin/main:.pr-risk.toml`, `{'a' * 40}`)" in output
 
 
 def _command_result(
