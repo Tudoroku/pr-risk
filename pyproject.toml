@@ -1,16 +1,46 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "pr-risk"
 version = "0.8.0"
 description = "Evidence-backed PR risk analyzer for C++/CMake repositories"
+readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.11"
-dependencies = [
-    "typer",
-    "rich",
-    "gitpython"
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Quality Assurance",
 ]
+dependencies = [
+    "rich",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+]
+
+[project.urls]
+Homepage = "https://github.com/Tudoroku/pr-risk"
+Repository = "https://github.com/Tudoroku/pr-risk"
+Issues = "https://github.com/Tudoroku/pr-risk/issues"
+Changelog = "https://github.com/Tudoroku/pr-risk/blob/main/CHANGELOG.md"
 
 [project.scripts]
 pr-risk = "pr_risk.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
