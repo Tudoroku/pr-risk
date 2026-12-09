@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-09
+
 ### Added
 - Trusted configuration loading independent of the PR checkout via `--config <path>` and `--config-ref <ref>`, preventing PRs from weakening their own policy weights, thresholds, `[ci].fail_on`, or `[commands]`.
 - Explicit merge-base comparison mode (`--diff-mode merge-base` and `--head <ref>`) while keeping `working-tree` as the backward-compatible default.
