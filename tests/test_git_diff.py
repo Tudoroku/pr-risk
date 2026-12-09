@@ -219,3 +219,92 @@ def test_git_diff_handles_renames_deletions_spaces_and_unicode(tmp_path):
     assert "\0" in numstat
     assert "include/café b/header.hpp" in patch
     assert "+void brew();" in patch
+
+
+def test_merge_base_mode_isolates_diverged_branch_changes(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test User")
+
+    base_file = repo / "src" / "base.cpp"
+    base_file.parent.mkdir()
+    base_file.write_text("int base() { return 0; }\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "initial")
+
+    # Branch off main and make a PR commit
+    _git(repo, "checkout", "-b", "feature")
+    feature_file = repo / "src" / "feature.cpp"
+    feature_file.write_text("int feature() { return 1; }\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "add feature")
+
+    # Advance main with an unrelated commit after divergence
+    _git(repo, "checkout", "main")
+    main_only = repo / "CMakeLists.txt"
+    main_only.write_text("add_library(main_only src/base.cpp)\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "advance main")
+
+    # Switch back to feature and also dirty the working tree
+    _git(repo, "checkout", "feature")
+    dirty_file = repo / "src" / "base.cpp"
+    dirty_file.write_text("int base() { return 999; }\n", encoding="utf-8")
+
+    # Working-tree mode sees main divergence + dirty file + feature
+    wt_files = get_changed_files(str(repo), "main")
+    assert "CMakeLists.txt" in wt_files
+    assert "src/base.cpp" in wt_files
+
+    # Merge-base mode isolates ONLY the committed feature branch change
+    mb_files = get_changed_files(str(repo), "main", diff_mode="merge-base")
+    mb_numstat = get_diff_numstat(str(repo), "main", diff_mode="merge-base")
+    mb_patch = get_diff_patch(str(repo), "main", diff_mode="merge-base")
+    metadata = git_diff.resolve_diff_metadata(str(repo), "main", diff_mode="merge-base")
+
+    assert mb_files == ["src/feature.cpp"]
+    assert "src/feature.cpp" in mb_numstat
+    assert "CMakeLists.txt" not in mb_numstat
+    assert "src/feature.cpp" in mb_patch
+    assert "CMakeLists.txt" not in mb_patch
+    assert metadata.diff_mode == "merge-base"
+    assert metadata.base_ref == "main"
+    assert metadata.head_ref == "HEAD"
+    assert len(metadata.base_sha) == 40
+    assert len(metadata.head_sha) == 40
+    assert len(metadata.merge_base_sha) == 40
+    assert metadata.merge_base_sha != metadata.base_sha
+    assert metadata.merge_base_sha != metadata.head_sha
+
+
+def test_merge_base_mode_supports_explicit_head_ref_and_errors_on_unrelated_history(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test User")
+    (repo / "README.md").write_text("# main\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "main commit")
+
+    _git(repo, "checkout", "-b", "topic")
+    (repo / "src").mkdir()
+    (repo / "src" / "topic.cpp").write_text("int topic();\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "topic commit")
+
+    # Stay on main, compare main vs explicit --head topic
+    _git(repo, "checkout", "main")
+    assert get_changed_files(str(repo), "main", head="topic", diff_mode="merge-base") == ["src/topic.cpp"]
+
+    # Create orphan branch with unrelated history
+    _git(repo, "checkout", "--orphan", "orphan-branch")
+    _git(repo, "rm", "-rf", ".")
+    (repo / "orphan.txt").write_text("unrelated\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "orphan")
+
+    with pytest.raises(GitDiffError):
+        git_diff.resolve_diff_metadata(str(repo), "main", head="orphan-branch", diff_mode="merge-base")

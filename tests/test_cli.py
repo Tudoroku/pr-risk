@@ -66,6 +66,7 @@ def test_analyze_calls_diff_risk_and_report(monkeypatch):
     monkeypatch.setattr(cli.git_diff, "get_changed_files", fake_get_changed_files)
     monkeypatch.setattr(cli.git_diff, "get_diff_numstat", fake_get_diff_numstat)
     monkeypatch.setattr(cli.git_diff, "get_diff_patch", fake_get_diff_patch)
+    monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", lambda **kwargs: None)
     monkeypatch.setattr(cli.diff_stats, "parse_numstat", fake_parse_numstat)
     monkeypatch.setattr(cli.cmake_analysis, "analyze_cmake_changes", fake_analyze_cmake_changes)
     monkeypatch.setattr(cli.api_change, "analyze_api_changes", fake_analyze_api_changes)
@@ -115,6 +116,7 @@ def test_analyze_format_text_calls_report(monkeypatch):
     monkeypatch.setattr(cli.git_diff, "get_changed_files", lambda repo, base: ["src/widget.cpp"])
     monkeypatch.setattr(cli.git_diff, "get_diff_numstat", lambda repo, base: "10\t2\tsrc/widget.cpp\n")
     monkeypatch.setattr(cli.git_diff, "get_diff_patch", lambda repo, base: "")
+    monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", lambda **kwargs: None)
     monkeypatch.setattr(cli.diff_stats, "parse_numstat", lambda numstat_text: stats)
     monkeypatch.setattr(cli.cmake_analysis, "analyze_cmake_changes", lambda patch_text: [])
     monkeypatch.setattr(cli.api_change, "analyze_api_changes", lambda patch_text: [])
@@ -154,6 +156,18 @@ def test_analyze_format_json_prints_valid_json(monkeypatch, capsys):
     monkeypatch.setattr(cli.git_diff, "get_changed_files", lambda repo, base: ["src/foo.cpp"])
     monkeypatch.setattr(cli.git_diff, "get_diff_numstat", lambda repo, base: "120\t30\tsrc/foo.cpp\n")
     monkeypatch.setattr(cli.git_diff, "get_diff_patch", lambda repo, base: "patch text")
+    monkeypatch.setattr(
+        cli.git_diff,
+        "resolve_diff_metadata",
+        lambda **kwargs: git_diff.DiffMetadata(
+            diff_mode="working-tree",
+            base_ref="main",
+            base_sha="1" * 40,
+            head_ref=None,
+            head_sha="2" * 40,
+            merge_base_sha=None,
+        ),
+    )
     monkeypatch.setattr(cli.diff_stats, "parse_numstat", lambda numstat_text: stats)
     monkeypatch.setattr(cli.cmake_analysis, "analyze_cmake_changes", lambda patch_text: ["Link dependencies changed"])
     monkeypatch.setattr(cli.api_change, "analyze_api_changes", lambda patch_text: [])
@@ -195,6 +209,14 @@ def test_analyze_format_json_prints_valid_json(monkeypatch, capsys):
         "execution": {
             "run": False,
         },
+        "metadata": {
+            "diff_mode": "working-tree",
+            "base_ref": "main",
+            "base_sha": "1" * 40,
+            "head_ref": None,
+            "head_sha": "2" * 40,
+            "merge_base_sha": None,
+        },
     }
 
 
@@ -216,6 +238,7 @@ def test_analyze_format_markdown_prints_markdown_report(monkeypatch, capsys):
     monkeypatch.setattr(cli.git_diff, "get_changed_files", lambda repo, base: ["src/foo.cpp"])
     monkeypatch.setattr(cli.git_diff, "get_diff_numstat", lambda repo, base: "120\t30\tsrc/foo.cpp\n")
     monkeypatch.setattr(cli.git_diff, "get_diff_patch", lambda repo, base: "patch text")
+    monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", lambda **kwargs: None)
     monkeypatch.setattr(cli.diff_stats, "parse_numstat", lambda numstat_text: stats)
     monkeypatch.setattr(cli.cmake_analysis, "analyze_cmake_changes", lambda patch_text: ["Link dependencies changed"])
     monkeypatch.setattr(cli.api_change, "analyze_api_changes", lambda patch_text: [])
@@ -298,6 +321,7 @@ def test_analyze_run_checks_format_markdown_uses_execution_result(monkeypatch, c
     monkeypatch.setattr(cli.git_diff, "get_changed_files", lambda repo, base: ["src/foo.cpp"])
     monkeypatch.setattr(cli.git_diff, "get_diff_numstat", lambda repo, base: "120\t30\tsrc/foo.cpp\n")
     monkeypatch.setattr(cli.git_diff, "get_diff_patch", lambda repo, base: "patch text")
+    monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", lambda **kwargs: None)
     monkeypatch.setattr(cli.diff_stats, "parse_numstat", lambda numstat_text: stats)
     monkeypatch.setattr(cli.cmake_analysis, "analyze_cmake_changes", lambda patch_text: ["Link dependencies changed"])
     monkeypatch.setattr(cli.api_change, "analyze_api_changes", lambda patch_text: [])
@@ -403,6 +427,7 @@ def test_analyze_uses_default_repo_and_base(monkeypatch):
     monkeypatch.setattr(cli.git_diff, "get_changed_files", fake_get_changed_files)
     monkeypatch.setattr(cli.git_diff, "get_diff_numstat", lambda repo, base: "")
     monkeypatch.setattr(cli.git_diff, "get_diff_patch", lambda repo, base: "")
+    monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", lambda **kwargs: None)
     monkeypatch.setattr(cli.diff_stats, "parse_numstat", lambda numstat_text: DiffStats(0, 0, 0, 0))
     monkeypatch.setattr(cli.cmake_analysis, "analyze_cmake_changes", lambda patch_text: [])
     monkeypatch.setattr(cli.api_change, "analyze_api_changes", lambda patch_text: [])
@@ -1451,6 +1476,93 @@ def _stub_analyze_pipeline_inputs(monkeypatch):
     monkeypatch.setattr(cli.git_diff, "get_changed_files", lambda repo, base: ["src/widget.cpp"])
     monkeypatch.setattr(cli.git_diff, "get_diff_numstat", lambda repo, base: "10\t2\tsrc/widget.cpp\n")
     monkeypatch.setattr(cli.git_diff, "get_diff_patch", lambda repo, base: "patch text")
+    monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", lambda **kwargs: None)
     monkeypatch.setattr(cli.diff_stats, "parse_numstat", lambda numstat_text: stats)
     monkeypatch.setattr(cli.cmake_analysis, "analyze_cmake_changes", lambda patch_text: [])
     monkeypatch.setattr(cli.api_change, "analyze_api_changes", lambda patch_text: [])
+
+
+def test_analyze_rejects_head_without_merge_base_diff_mode(capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        cli.app(["analyze", "--head", "HEAD"])
+
+    captured = capsys.readouterr()
+    assert exc_info.value.code == 2
+    assert "argument --head: requires --diff-mode merge-base" in captured.err
+
+
+def test_analyze_rejects_invalid_diff_mode(capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        cli.app(["analyze", "--diff-mode", "three-dot"])
+
+    captured = capsys.readouterr()
+    assert exc_info.value.code == 2
+    assert "invalid choice: 'three-dot'" in captured.err
+
+
+@pytest.mark.parametrize("output_format", ["text", "json", "markdown"])
+def test_analyze_merge_base_mode_end_to_end_records_commit_metadata(tmp_path, capsys, output_format):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for cmd in (
+        ["init", "-b", "main"],
+        ["config", "user.email", "test@example.com"],
+        ["config", "user.name", "Test User"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True, capture_output=True)
+
+    (repo / "README.md").write_text("# base\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "initial"], check=True, capture_output=True)
+
+    subprocess.run(["git", "-C", str(repo), "checkout", "-b", "feature"], check=True, capture_output=True)
+    (repo / "src").mkdir()
+    (repo / "src" / "feature.cpp").write_text("int f() { return 1; }\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "feature"], check=True, capture_output=True)
+
+    subprocess.run(["git", "-C", str(repo), "checkout", "main"], check=True, capture_output=True)
+    (repo / "CMakeLists.txt").write_text("add_library(core src/a.cpp)\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "main moves ahead"], check=True, capture_output=True)
+
+    exit_code = cli.app(
+        [
+            "analyze",
+            "--repo",
+            str(repo),
+            "--base",
+            "main",
+            "--head",
+            "feature",
+            "--diff-mode",
+            "merge-base",
+            "--format",
+            output_format,
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert captured.err == ""
+    assert "CMakeLists.txt" not in captured.out
+    assert "src/feature.cpp" in captured.out
+    if output_format == "json":
+        payload = json.loads(captured.out)
+        assert payload["changed_files"] == ["src/feature.cpp"]
+        assert payload["metadata"]["diff_mode"] == "merge-base"
+        assert payload["metadata"]["base_ref"] == "main"
+        assert payload["metadata"]["head_ref"] == "feature"
+        assert len(payload["metadata"]["base_sha"]) == 40
+        assert len(payload["metadata"]["head_sha"]) == 40
+        assert len(payload["metadata"]["merge_base_sha"]) == 40
+    elif output_format == "markdown":
+        assert "### Analysis Metadata" in captured.out
+        assert "- Diff mode: `merge-base`" in captured.out
+        assert "- Merge base:" in captured.out
+    else:
+        assert "Analysis Metadata:" in captured.out
+        assert "- Diff mode: merge-base" in captured.out
+        assert "- Merge base:" in captured.out

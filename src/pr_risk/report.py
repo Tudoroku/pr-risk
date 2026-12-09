@@ -3,6 +3,7 @@ from rich.console import Console
 from rich.table import Table
 
 from pr_risk.diff_stats import DiffStats
+from pr_risk.git_diff import DiffMetadata
 from pr_risk.recommendation import recommend_review
 from pr_risk.risk import RiskResult
 from pr_risk.runner import CommandResult, ExecutionResult
@@ -24,10 +25,14 @@ def print_report(
     cmake_signals: list[str] | None = None,
     api_signals: list[str] | None = None,
     execution_result: ExecutionResult | None = None,
+    *,
+    diff_metadata: DiffMetadata | None = None,
 ) -> None:
     console = Console()
 
     console.print("PR Risk Report", style="bold")
+    if diff_metadata is not None:
+        _print_analysis_metadata(console, diff_metadata)
     console.print(_changed_files_table(changed_files))
     if diff_stats is not None:
         console.print(_diff_stats_table(diff_stats))
@@ -40,6 +45,19 @@ def print_report(
     _print_patch_signals(console, cmake_signals or [], api_signals or [])
     if execution_result is not None:
         _print_execution_checks(console, execution_result)
+
+
+def _print_analysis_metadata(console: Console, diff_metadata: DiffMetadata) -> None:
+    console.print("Analysis Metadata:")
+    console.print(f"- Diff mode: {diff_metadata.diff_mode}")
+    console.print(f"- Base: {diff_metadata.base_ref} ({diff_metadata.base_sha})")
+    if diff_metadata.diff_mode == "merge-base":
+        console.print(f"- Head: {diff_metadata.head_ref} ({diff_metadata.head_sha})")
+        console.print(f"- Merge base: {diff_metadata.merge_base_sha}")
+    elif diff_metadata.head_sha is not None:
+        console.print(f"- Head: working tree (HEAD {diff_metadata.head_sha})")
+    else:
+        console.print("- Head: working tree")
 
 
 def _print_recommendation(

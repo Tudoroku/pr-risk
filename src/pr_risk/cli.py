@@ -34,7 +34,19 @@ def app(argv: list[str] | None = None) -> int:
             parser.error(f"argument --executor: {exc}")
         if args.fail_on is not None and not args.ci:
             parser.error("argument --fail-on: requires --ci")
-        return _run_analyze(args.repo, args.base, args.format, args.run_checks, executor, args.ci, args.fail_on)
+        if args.head is not None and args.diff_mode != "merge-base":
+            parser.error("argument --head: requires --diff-mode merge-base")
+        return _run_analyze(
+            args.repo,
+            args.base,
+            args.format,
+            args.run_checks,
+            executor,
+            args.ci,
+            args.fail_on,
+            diff_mode=args.diff_mode,
+            head=args.head,
+        )
 
     parser.print_help()
     return 1
@@ -48,6 +60,8 @@ def _build_parser() -> argparse.ArgumentParser:
     analyze_parser = subparsers.add_parser("analyze")
     analyze_parser.add_argument("--repo", default=".")
     analyze_parser.add_argument("--base", default="main")
+    analyze_parser.add_argument("--head", default=None)
+    analyze_parser.add_argument("--diff-mode", choices=git_diff.VALID_DIFF_MODES, default="working-tree")
     analyze_parser.add_argument("--format", choices=("text", "json", "markdown"), default="text")
     analyze_parser.add_argument("--run-checks", action="store_true", default=False)
     analyze_parser.add_argument("--executor", default=None)
@@ -77,11 +91,31 @@ def _run_analyze(
     executor: str | None = None,
     ci: bool = False,
     fail_on: str | None = None,
+    *,
+    diff_mode: str = "working-tree",
+    head: str | None = None,
 ) -> int:
     try:
-        changed_files = git_diff.get_changed_files(repo=repo, base=base)
-        numstat_text = git_diff.get_diff_numstat(repo=repo, base=base)
-        patch_text = git_diff.get_diff_patch(repo=repo, base=base)
+        if diff_mode == "merge-base":
+            diff_metadata = git_diff.resolve_diff_metadata(
+                repo=repo, base=base, head=head, diff_mode=diff_mode
+            )
+            changed_files = git_diff.get_changed_files(
+                repo=repo, base=base, head=head, diff_mode=diff_mode
+            )
+            numstat_text = git_diff.get_diff_numstat(
+                repo=repo, base=base, head=head, diff_mode=diff_mode
+            )
+            patch_text = git_diff.get_diff_patch(
+                repo=repo, base=base, head=head, diff_mode=diff_mode
+            )
+        else:
+            changed_files = git_diff.get_changed_files(repo=repo, base=base)
+            numstat_text = git_diff.get_diff_numstat(repo=repo, base=base)
+            patch_text = git_diff.get_diff_patch(repo=repo, base=base)
+            diff_metadata = git_diff.resolve_diff_metadata(
+                repo=repo, base=base, head=head, diff_mode=diff_mode
+            )
     except git_diff.GitDiffError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -131,10 +165,12 @@ def _run_analyze(
                     run_checks,
                     execution_config,
                     execution_result,
+                    diff_metadata=diff_metadata,
                 )
             )
         )
     elif output_format == "markdown":
+        md_kwargs = {"diff_metadata": diff_metadata} if diff_metadata is not None else {}
         print(
             markdown_report.render_markdown_report(
                 result,
@@ -144,13 +180,18 @@ def _run_analyze(
                 api_signals,
                 execution_result,
                 recommendation.recommend_review(result, execution_result),
+                **md_kwargs,
             ),
             end="",
         )
     elif run_checks:
-        report.print_report(changed_files, result, stats, cmake_signals, api_signals, execution_result)
+        report_kwargs = {"diff_metadata": diff_metadata} if diff_metadata is not None else {}
+        report.print_report(
+            changed_files, result, stats, cmake_signals, api_signals, execution_result, **report_kwargs
+        )
     else:
-        report.print_report(changed_files, result, stats, cmake_signals, api_signals)
+        report_kwargs = {"diff_metadata": diff_metadata} if diff_metadata is not None else {}
+        report.print_report(changed_files, result, stats, cmake_signals, api_signals, **report_kwargs)
     if ci:
         configured_fail_on = execution_config.ci_fail_on if execution_config is not None else "never"
         return _ci_exit_code(result.level, fail_on or configured_fail_on)
@@ -175,8 +216,10 @@ def _json_report(
     run_checks: bool,
     execution_config: config.ExecutionConfig | None,
     execution_result: runner.ExecutionResult | None,
+    *,
+    diff_metadata: git_diff.DiffMetadata | None = None,
 ) -> dict[str, object]:
-    return {
+    payload: dict[str, object] = {
         "score": result.score,
         "level": result.level,
         "recommendation": recommendation.recommend_review(result, execution_result),
@@ -189,6 +232,9 @@ def _json_report(
         },
         "execution": _json_execution(run_checks, execution_config, execution_result),
     }
+    if diff_metadata is not None:
+        payload["metadata"] = asdict(diff_metadata)
+    return payload
 
 
 def _json_execution(
