@@ -4,7 +4,7 @@
 
 It compares local changes against a base Git reference, collects changed file paths, diff statistics, and selected patch signals from Git, and calculates a deterministic risk score. Reports include changed files, diff statistics, patch signals, the score, the risk level, and the reasons.
 
-The current version is v0.8.0.
+The current version is v0.8.1.
 
 - Command-line analysis for local and CI workflows.
 - Deterministic scoring based on changed file paths and diff churn.
@@ -12,9 +12,11 @@ The current version is v0.8.0.
 - Heuristic C++/CMake patch signal detection.
 - Execution-aware risk scoring from configured build/test commands.
 - Test-file detection for common test naming patterns.
-- Text, JSON, and Markdown output.
+- Text, JSON, and Markdown output with analyzed commit and config-source metadata.
 - CI fail thresholds and GitHub Actions/GitLab CI integration guides.
 - Configurable team weights, risk-level thresholds, and source-file score limit.
+- Trusted configuration sources (`--config` / `--config-ref`) independent of the PR checkout.
+- Explicit merge-base comparison mode (`--diff-mode merge-base`, `--head`) alongside local working-tree analysis.
 
 ## Current Risk Signals
 
@@ -142,9 +144,16 @@ workdir = "/workspace"
 
 ## Installation
 
+Local development install:
+
 ```bash
-pip install -e .
-pip install pytest
+pip install -e ".[dev]"
+```
+
+Pinned Git release install:
+
+```bash
+pip install "git+https://github.com/Tudoroku/pr-risk.git@v0.8.1"
 ```
 
 ## Running Tests
@@ -157,6 +166,7 @@ python -m pytest
 
 ```bash
 pr-risk analyze --repo . --base main
+pr-risk analyze --repo . --base origin/main --diff-mode merge-base --config-ref origin/main
 pr-risk analyze --repo . --base main --format json
 pr-risk analyze --repo . --base main --run-checks
 pr-risk analyze --repo . --base main --run-checks --executor local
@@ -164,7 +174,16 @@ pr-risk analyze --repo . --base main --run-checks --executor docker
 pr-risk --version
 ```
 
-By default, analysis does not run local commands. Use `--run-checks` to add configured build/test execution evidence.
+By default, analysis uses `--diff-mode working-tree` (`git diff <base>`), reads `.pr-risk.toml` from the repository checkout when present, and does not run local commands. Use `--run-checks` to add configured build/test execution evidence.
+
+## v0.8.1: Reliability & Trust
+
+v0.8.1 hardens policy integrity, Git comparison correctness, cross-platform CI, and packaging before LLM integration:
+
+- **Trusted configuration sources:** Pass `--config <path>` to load `.pr-risk.toml` from an explicit external file, or `--config-ref <ref>` (for example `origin/main`) to read `.pr-risk.toml` directly from a trusted Git ref via `git show`. In trusted mode, a PR modifying `.pr-risk.toml` cannot lower weights, raise thresholds, weaken `[ci].fail_on`, or inject `[commands]`. Passing both `--config` and `--config-ref` fails with exit code `2`.
+- **Merge-base comparison mode:** Pass `--diff-mode merge-base` (and optional `--head <ref>`, default `HEAD`) to analyze strictly changes introduced since `git merge-base <base> <head>`, isolating PR changes even when `<base>` has moved ahead. `--head` requires `--diff-mode merge-base`.
+- **Analyzed commit & config metadata:** JSON, terminal text, and Markdown reports include `diff_mode`, resolved `base_sha`, `head_sha`, `merge_base_sha` (in `merge-base` mode), and `config_source` (`default`, `checkout`, `file`, or `git-ref`).
+- **Hardened Git parsing:** Handles renames, deletions, quoted/UTF-8 paths, spaces, `" b/"` substrings, binary files, hunk line numbers, and nested `subdir/CMakeLists.txt` patch signals.
 
 ## v0.7.0: CI/PR Integration Output
 
@@ -263,7 +282,7 @@ max_source_score = 20
 
 Weights and the source limit accept integers from 0 to 100. The effective thresholds must be integers satisfying `1 <= medium < high <= 100`, including when only one threshold is overridden. Unknown policy keys and invalid values such as booleans, floats, and strings cause a configuration error and exit status `1`. Directory, churn, file-count, and patch-signal points still apply. The final score is capped at 100, and a zero weight leaves the corresponding risk reason visible.
 
-The policy applies to ordinary analysis and all report formats. With the example policy, `--ci --fail-on high` returns exit status `1` at a score of 60 or above. The CLI flag takes precedence over `[ci].fail_on`, which defaults to `never`. Review changes to `.pr-risk.toml` before relying on that gate because the analyzed checkout controls the policy.
+The policy applies to ordinary analysis and all report formats. With the example policy, `--ci --fail-on high` returns exit status `1` at a score of 60 or above. The CLI flag takes precedence over `[ci].fail_on`, which defaults to `never`. In CI pipelines, pass `--config-ref <trusted-base-ref>` or `--config <trusted-file>` so PR branches cannot alter their own risk gate by editing `.pr-risk.toml`.
 
 Build and test commands require `--run-checks` and a trusted checkout. Never use `--run-checks` in a GitHub Actions `pull_request_target` workflow for PR code.
 
@@ -339,6 +358,7 @@ The JSON output contains:
 - `patch_signals`: heuristic CMake and API-like patch signals
 - `reasons`: deterministic reasons contributing to the score
 - `execution`: configured build/test execution evidence
+- `metadata`: resolved Git comparison metadata (`diff_mode`, `base_ref`, `base_sha`, `head_ref`, `head_sha`, `merge_base_sha`) and `config_source` (`kind`, `location`, `commit_sha`)
 
 Patch signals use this shape:
 
@@ -357,6 +377,19 @@ Without `--run-checks`, commands are not run and JSON includes:
 {
   "execution": {
     "run": false
+  },
+  "metadata": {
+    "diff_mode": "merge-base",
+    "base_ref": "origin/main",
+    "base_sha": "c0e9c7eeb676658d80a23532ecb70d9c686e25a0",
+    "head_ref": "HEAD",
+    "head_sha": "787561b80790e49415fde4f82114cf43ea332776",
+    "merge_base_sha": "c0e9c7eeb676658d80a23532ecb70d9c686e25a0",
+    "config_source": {
+      "kind": "git-ref",
+      "location": "origin/main:.pr-risk.toml",
+      "commit_sha": "c0e9c7eeb676658d80a23532ecb70d9c686e25a0"
+    }
   }
 }
 ```
@@ -421,6 +454,19 @@ Example:
   ],
   "execution": {
     "run": false
+  },
+  "metadata": {
+    "diff_mode": "merge-base",
+    "base_ref": "origin/main",
+    "base_sha": "c0e9c7eeb676658d80a23532ecb70d9c686e25a0",
+    "head_ref": "HEAD",
+    "head_sha": "787561b80790e49415fde4f82114cf43ea332776",
+    "merge_base_sha": "c0e9c7eeb676658d80a23532ecb70d9c686e25a0",
+    "config_source": {
+      "kind": "git-ref",
+      "location": "origin/main:.pr-risk.toml",
+      "commit_sha": "c0e9c7eeb676658d80a23532ecb70d9c686e25a0"
+    }
   }
 }
 ```
@@ -447,5 +493,8 @@ Example:
 
 ## Roadmap
 
-- v0.9.0 is the next milestone, LLM Evidence Summaries.
-- v1.0.0 is the polished CLI/CI/PR risk product.
+- `v0.8.1` (current) = Reliability & Trust (trusted config sources, merge-base mode, hardened Git/patch parsing, cross-platform CI, packaging & releases)
+- `v0.9.0` (next) = Structured Deterministic Evidence & Optional LLM Evidence Summaries (`--explain`)
+- `v0.9.1` = Real-World Evaluation & Calibration (`BENCHMARKS.md`)
+- `v1.0.0` = Production CLI (versioned JSON schema, `init`/`config validate`/`doctor`, PyPI distribution, verified CI, demo C++ repo)
+- `v1.1.0`–`v2.0.0` = CMake Dependency Impact Analysis, Differential Execution, Optional Semantic & Coverage Analysis, Reusable GitHub Action, and Extensible Risk Engine

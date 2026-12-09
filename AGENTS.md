@@ -8,7 +8,7 @@ The product uses deterministic heuristics for local and CI workflows.
 
 ## Release History and Roadmap
 
-The current release is `v0.8.0`.
+The current release is `v0.8.1`.
 
 - `v0.1.0` = file-path risk classification
 - `v0.2.0` = diff-size/churn-aware analysis + JSON output
@@ -18,13 +18,20 @@ The current release is `v0.8.0`.
 - `v0.6.0` = Docker execution for configured build/test checks, with local execution as the default
 - `v0.7.0` = Markdown reporting, CI mode and fail thresholds, and GitHub Actions and GitLab CI guides
 - `v0.8.0` = configurable team risk weights, thresholds, and source-file score limit
+- `v0.8.1` = trusted policy/config sources (`--config`, `--config-ref`), merge-base comparison mode (`--diff-mode`, `--head`), commit/config metadata, hardened Git/patch parsing, cross-platform CI, and packaging/release hygiene
 
 Planned:
 
-- `v0.9.0` (next milestone) = LLM Evidence Summaries
-- `v1.0.0` = polished CLI/CI/PR risk product
+- `v0.9.0` (next milestone) = Structured Evidence & Optional LLM Evidence Summaries
+- `v0.9.1` = Real-World Evaluation & Calibration (`BENCHMARKS.md`)
+- `v1.0.0` = Production CLI (versioned JSON schema, `init`/`config validate`/`doctor`, PyPI distribution, verified CI, security docs, demo C++ repo)
+- `v1.1.0` = CMake Dependency Impact Analysis
+- `v1.2.0` = Differential Execution (base vs. head worktrees)
+- `v1.3.0` = Optional Semantic & Coverage Analysis (requires relaxing Clang/coverage restrictions below)
+- `v1.4.0` = Native PR Integration via reusable GitHub Action & Checks (requires relaxing PR comment restriction below)
+- `v2.0.0` = Extensible Risk Engine
 
-Team policies in `.pr-risk.toml` apply to every analysis. Omitted settings use the v0.7.0 scoring defaults. Keep policy validation independent of execution settings when those settings are inactive. Text, JSON, Markdown, and CI use the same risk result.
+Team policies in `.pr-risk.toml` apply to every analysis (from the checkout by default, or from a trusted `--config` file / `--config-ref` Git ref). Omitted settings use the v0.7.0 scoring defaults. Keep policy validation independent of execution settings when those settings are inactive. Text, JSON, Markdown, and CI use the same risk result.
 
 ## Architecture
 
@@ -87,8 +94,7 @@ Use `medium` to fail on `MEDIUM` or `HIGH`, `high` to fail on `HIGH`, and `never
 Install:
 
 ```bash
-pip install -e .
-pip install pytest
+pip install -e ".[dev]"
 ```
 
 Run tests:
@@ -109,10 +115,10 @@ Run CLI JSON output:
 pr-risk analyze --repo . --base main --format json
 ```
 
-Run CLI Markdown output with a CI fail threshold:
+Run CLI Markdown output with merge-base comparison, trusted config ref, and a CI fail threshold:
 
 ```bash
-pr-risk analyze --repo . --base main --format markdown --ci --fail-on high
+pr-risk analyze --repo . --base origin/main --diff-mode merge-base --config-ref origin/main --format markdown --ci --fail-on high
 ```
 
 Run configured execution checks:
