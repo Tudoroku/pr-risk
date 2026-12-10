@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import json
 import math
 import os
+import time
 from typing import Any, Protocol
 from urllib.parse import urlparse
 
@@ -18,6 +20,7 @@ MAX_OUTPUT_TOKENS_LIMIT = 2000
 DEFAULT_MAX_INPUT_CHARS = 12_000
 MIN_INPUT_CHARS_LIMIT = 500
 MAX_INPUT_CHARS_LIMIT = 50_000
+MAX_RESPONSE_BYTES = 65_536
 MAX_RESPONSE_CHARS = 16_000
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
@@ -35,11 +38,11 @@ class LLMProviderError(LLMError):
 
 
 class LLMTimeoutError(LLMProviderError):
-    """Raised when an LLM provider request exceeds its timeout."""
+    """Raised when an LLM provider request exceeds its total deadline."""
 
 
 class LLMResponseError(LLMError):
-    """Raised when an LLM provider returns malformed or invalid structured output."""
+    """Raised when an LLM provider returns malformed, oversized, or invalid structured output."""
 
 
 @dataclass(frozen=True)
@@ -66,11 +69,19 @@ class ProviderConfig:
         env_provider = os.environ.get("PR_RISK_LLM_PROVIDER", DEFAULT_PROVIDER).strip() or DEFAULT_PROVIDER
         env_model = os.environ.get("PR_RISK_LLM_MODEL", DEFAULT_OPENAI_MODEL).strip() or DEFAULT_OPENAI_MODEL
         env_base_url = os.environ.get("PR_RISK_LLM_BASE_URL", DEFAULT_OPENAI_BASE_URL).strip() or DEFAULT_OPENAI_BASE_URL
-        api_key = (
-            os.environ.get("PR_RISK_LLM_API_KEY")
-            or os.environ.get("OPENAI_API_KEY")
-            or ""
-        ).strip() or None
+
+        resolved_provider = (provider or env_provider).strip()
+        resolved_base_url = validate_base_url((base_url or env_base_url).strip())
+
+        # Only fall back to OPENAI_API_KEY for the official OpenAI endpoint so an
+        # OpenAI credential is never forwarded automatically to a third-party URL.
+        primary_key = (os.environ.get("PR_RISK_LLM_API_KEY") or "").strip()
+        if primary_key:
+            api_key: str | None = primary_key
+        elif resolved_provider == "openai" and resolved_base_url == DEFAULT_OPENAI_BASE_URL:
+            api_key = (os.environ.get("OPENAI_API_KEY") or "").strip() or None
+        else:
+            api_key = None
 
         resolved_timeout = (
             timeout_seconds
@@ -89,10 +100,10 @@ class ProviderConfig:
         )
 
         config = cls(
-            provider=(provider or env_provider).strip(),
+            provider=resolved_provider,
             model=(model or env_model).strip(),
             api_key=api_key,
-            base_url=(base_url or env_base_url).strip(),
+            base_url=resolved_base_url,
             timeout_seconds=resolved_timeout,
             max_output_tokens=resolved_max_tokens,
             max_input_chars=resolved_max_input,
@@ -104,8 +115,8 @@ class ProviderConfig:
 class ProviderRequest:
     system_prompt: str
     user_prompt: str
-    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
-    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS
+    timeout_seconds: float | None = None
+    max_output_tokens: int | None = None
 
 
 @dataclass(frozen=True)
@@ -188,12 +199,16 @@ class OpenAICompatibleProvider:
 
     def __init__(self, config: ProviderConfig, *, http_client: Any = None) -> None:
         validated = validate_provider_config(config)
+        self._base_url = validate_base_url(validated.base_url)
         if not validated.api_key or not validated.api_key.strip():
+            if self._base_url == DEFAULT_OPENAI_BASE_URL:
+                raise LLMConfigurationError(
+                    "Missing LLM API key (set PR_RISK_LLM_API_KEY or OPENAI_API_KEY)"
+                )
             raise LLMConfigurationError(
-                "Missing LLM API key (set PR_RISK_LLM_API_KEY or OPENAI_API_KEY)"
+                "Missing LLM API key (set PR_RISK_LLM_API_KEY for custom endpoints)"
             )
         self._config = validated
-        self._base_url = validate_base_url(validated.base_url)
         self._http_client = http_client
 
     @property
@@ -204,9 +219,19 @@ class OpenAICompatibleProvider:
     def model(self) -> str:
         return self._config.model
 
+    @property
+    def config(self) -> ProviderConfig:
+        return self._config
+
     def complete(self, request: ProviderRequest) -> ProviderResponse:
-        timeout = validate_timeout(request.timeout_seconds)
-        max_tokens = validate_max_output_tokens(request.max_output_tokens)
+        timeout = self._resolve_request_timeout(request.timeout_seconds)
+        max_tokens = self._resolve_request_max_tokens(request.max_output_tokens)
+        if len(request.user_prompt) > self._config.max_input_chars:
+            raise LLMConfigurationError(
+                f"request user_prompt ({len(request.user_prompt)} chars) exceeds configured "
+                f"provider max_input_chars ({self._config.max_input_chars})"
+            )
+
         endpoint = f"{self._base_url}/chat/completions"
         headers = {
             "Authorization": f"Bearer {self._config.api_key}",
@@ -227,6 +252,28 @@ class OpenAICompatibleProvider:
         body = self._post_json(endpoint=endpoint, headers=headers, payload=payload, timeout=timeout)
         content = _extract_chat_content(body)
         return ProviderResponse(content=content, provider=self.name, model=self.model)
+
+    def _resolve_request_timeout(self, requested: float | None) -> float:
+        if requested is None:
+            return self._config.timeout_seconds
+        validated = validate_timeout(requested)
+        if validated > self._config.timeout_seconds:
+            raise LLMConfigurationError(
+                f"request timeout_seconds ({validated:g}) exceeds configured provider limit "
+                f"({self._config.timeout_seconds:g})"
+            )
+        return validated
+
+    def _resolve_request_max_tokens(self, requested: int | None) -> int:
+        if requested is None:
+            return self._config.max_output_tokens
+        validated = validate_max_output_tokens(requested)
+        if validated > self._config.max_output_tokens:
+            raise LLMConfigurationError(
+                f"request max_output_tokens ({validated}) exceeds configured provider limit "
+                f"({self._config.max_output_tokens})"
+            )
+        return validated
 
     def _post_json(
         self,
@@ -250,6 +297,81 @@ class OpenAICompatibleProvider:
             client = httpx
             timeout_exc_types = (TimeoutError, httpx.TimeoutException)
 
+        deadline = time.monotonic() + timeout
+        if hasattr(client, "stream"):
+            raw_bytes = self._read_streaming_response(
+                client=client,
+                endpoint=endpoint,
+                headers=headers,
+                payload=payload,
+                timeout=timeout,
+                deadline=deadline,
+                timeout_exc_types=timeout_exc_types,
+            )
+            return _parse_json_body_bytes(raw_bytes)
+
+        return self._read_non_streaming_response(
+            client=client,
+            endpoint=endpoint,
+            headers=headers,
+            payload=payload,
+            timeout=timeout,
+            deadline=deadline,
+            timeout_exc_types=timeout_exc_types,
+        )
+
+    def _read_streaming_response(
+        self,
+        *,
+        client: Any,
+        endpoint: str,
+        headers: dict[str, str],
+        payload: dict[str, object],
+        timeout: float,
+        deadline: float,
+        timeout_exc_types: tuple[type[BaseException], ...],
+    ) -> bytes:
+        try:
+            with client.stream("POST", endpoint, headers=headers, json=payload, timeout=timeout) as response:
+                _check_status_code(response)
+                _check_content_length_header(response)
+
+                chunks = bytearray()
+                for chunk in response.iter_bytes():
+                    if time.monotonic() > deadline:
+                        raise LLMTimeoutError(
+                            f"LLM provider request exceeded total deadline of {timeout:g}s"
+                        )
+                    if not isinstance(chunk, (bytes, bytearray)):
+                        raise LLMResponseError("LLM provider stream yielded non-bytes chunk")
+                    chunks.extend(chunk)
+                    if len(chunks) > MAX_RESPONSE_BYTES:
+                        raise LLMResponseError(
+                            f"LLM provider HTTP body exceeds maximum size ({MAX_RESPONSE_BYTES} bytes)"
+                        )
+                if time.monotonic() > deadline:
+                    raise LLMTimeoutError(
+                        f"LLM provider request exceeded total deadline of {timeout:g}s"
+                    )
+                return bytes(chunks)
+        except (LLMError,):
+            raise
+        except timeout_exc_types as exc:
+            raise LLMTimeoutError(f"LLM provider request timed out after {timeout:g}s") from exc
+        except Exception as exc:
+            raise LLMProviderError(f"LLM provider request failed: {type(exc).__name__}") from exc
+
+    def _read_non_streaming_response(
+        self,
+        *,
+        client: Any,
+        endpoint: str,
+        headers: dict[str, str],
+        payload: dict[str, object],
+        timeout: float,
+        deadline: float,
+        timeout_exc_types: tuple[type[BaseException], ...],
+    ) -> dict[str, Any]:
         try:
             response = client.post(endpoint, headers=headers, json=payload, timeout=timeout)
         except timeout_exc_types as exc:
@@ -257,9 +379,19 @@ class OpenAICompatibleProvider:
         except Exception as exc:
             raise LLMProviderError(f"LLM provider request failed: {type(exc).__name__}") from exc
 
-        status_code = getattr(response, "status_code", None)
-        if not isinstance(status_code, int) or status_code < 200 or status_code >= 300:
-            raise LLMProviderError(f"LLM provider returned HTTP {status_code}")
+        if time.monotonic() > deadline:
+            raise LLMTimeoutError(f"LLM provider request exceeded total deadline of {timeout:g}s")
+
+        _check_status_code(response)
+        _check_content_length_header(response)
+
+        raw_content = getattr(response, "content", None)
+        if isinstance(raw_content, (bytes, bytearray)):
+            if len(raw_content) > MAX_RESPONSE_BYTES:
+                raise LLMResponseError(
+                    f"LLM provider HTTP body exceeds maximum size ({MAX_RESPONSE_BYTES} bytes)"
+                )
+            return _parse_json_body_bytes(bytes(raw_content))
 
         try:
             data = response.json()
@@ -268,6 +400,11 @@ class OpenAICompatibleProvider:
 
         if not isinstance(data, dict):
             raise LLMResponseError("LLM provider JSON response must be an object")
+        encoded = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        if len(encoded) > MAX_RESPONSE_BYTES:
+            raise LLMResponseError(
+                f"LLM provider HTTP body exceeds maximum size ({MAX_RESPONSE_BYTES} bytes)"
+            )
         return data
 
 
@@ -276,6 +413,39 @@ def create_provider(config: ProviderConfig, *, http_client: Any = None) -> Summa
     if validated.provider == "openai":
         return OpenAICompatibleProvider(validated, http_client=http_client)
     raise LLMConfigurationError(f"Unsupported LLM provider '{validated.provider}'")
+
+
+def _check_status_code(response: Any) -> None:
+    status_code = getattr(response, "status_code", None)
+    if not isinstance(status_code, int) or status_code < 200 or status_code >= 300:
+        raise LLMProviderError(f"LLM provider returned HTTP {status_code}")
+
+
+def _check_content_length_header(response: Any) -> None:
+    headers_obj = getattr(response, "headers", None)
+    if not isinstance(headers_obj, dict) and not hasattr(headers_obj, "get"):
+        return
+    raw_len = headers_obj.get("content-length") or headers_obj.get("Content-Length")
+    if raw_len is None:
+        return
+    try:
+        declared_size = int(raw_len)
+    except (TypeError, ValueError):
+        return
+    if declared_size > MAX_RESPONSE_BYTES:
+        raise LLMResponseError(
+            f"LLM provider HTTP body exceeds maximum size ({MAX_RESPONSE_BYTES} bytes)"
+        )
+
+
+def _parse_json_body_bytes(raw_bytes: bytes) -> dict[str, Any]:
+    try:
+        data = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise LLMResponseError("LLM provider returned non-JSON HTTP response") from exc
+    if not isinstance(data, dict):
+        raise LLMResponseError("LLM provider JSON response must be an object")
+    return data
 
 
 def _extract_chat_content(body: dict[str, Any]) -> str:

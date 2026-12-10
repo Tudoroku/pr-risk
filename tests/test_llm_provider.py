@@ -1,14 +1,18 @@
+from contextlib import contextmanager
 from dataclasses import FrozenInstanceError
 import sys
 from unittest.mock import Mock
 
 import pytest
 
+from pr_risk import llm_provider
 from pr_risk.llm_provider import (
+    DEFAULT_OPENAI_BASE_URL,
     LLMConfigurationError,
     LLMProviderError,
     LLMResponseError,
     LLMTimeoutError,
+    MAX_RESPONSE_BYTES,
     OpenAICompatibleProvider,
     ProviderConfig,
     ProviderRequest,
@@ -25,21 +29,36 @@ def test_provider_config_hides_api_key_in_repr_and_is_immutable():
         config.model = "other"  # type: ignore[misc]
 
 
-def test_provider_config_from_env_reads_pr_risk_and_openai_fallbacks(monkeypatch):
+def test_provider_config_from_env_uses_openai_key_only_for_official_endpoint(monkeypatch):
     monkeypatch.delenv("PR_RISK_LLM_API_KEY", raising=False)
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-fallback-key-123456")
+    monkeypatch.delenv("PR_RISK_LLM_BASE_URL", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-official-openai-key-123456")
     monkeypatch.setenv("PR_RISK_LLM_MODEL", "gpt-4.1-mini")
     monkeypatch.setenv("PR_RISK_LLM_TIMEOUT", "15")
     monkeypatch.setenv("PR_RISK_LLM_MAX_TOKENS", "450")
 
-    config = ProviderConfig.from_env()
-    assert config.api_key == "sk-fallback-key-123456"
-    assert config.model == "gpt-4.1-mini"
-    assert config.timeout_seconds == 15.0
-    assert config.max_output_tokens == 450
+    # Official OpenAI endpoint falls back to OPENAI_API_KEY
+    official = ProviderConfig.from_env()
+    assert official.base_url == DEFAULT_OPENAI_BASE_URL
+    assert official.api_key == "sk-official-openai-key-123456"
+    assert official.model == "gpt-4.1-mini"
+    assert official.timeout_seconds == 15.0
+    assert official.max_output_tokens == 450
 
-    monkeypatch.setenv("PR_RISK_LLM_API_KEY", "sk-primary-key-987654")
-    assert ProviderConfig.from_env().api_key == "sk-primary-key-987654"
+    # Custom endpoint MUST NOT automatically receive OPENAI_API_KEY
+    custom = ProviderConfig.from_env(base_url="https://proxy.example.com/v1")
+    assert custom.api_key is None
+    with pytest.raises(LLMConfigurationError, match="PR_RISK_LLM_API_KEY for custom endpoints"):
+        OpenAICompatibleProvider(custom)
+
+    # Loopback endpoint also refuses automatic OPENAI_API_KEY forwarding
+    local = ProviderConfig.from_env(base_url="http://localhost:11434/v1")
+    assert local.api_key is None
+
+    # Explicit PR_RISK_LLM_API_KEY works for custom endpoints and beats OPENAI_API_KEY
+    monkeypatch.setenv("PR_RISK_LLM_API_KEY", "sk-custom-key-987654")
+    custom_with_key = ProviderConfig.from_env(base_url="https://proxy.example.com/v1")
+    assert custom_with_key.api_key == "sk-custom-key-987654"
 
 
 @pytest.mark.parametrize(
@@ -86,22 +105,38 @@ def test_openai_provider_requires_api_key():
         OpenAICompatibleProvider(ProviderConfig(api_key=None))
 
 
-def test_openai_provider_sends_zero_tool_json_request_and_extracts_content():
+def test_openai_provider_enforces_configured_resource_limits():
+    client = Mock()
+    provider = OpenAICompatibleProvider(
+        ProviderConfig(
+            api_key="sk-test-key-000000000000",
+            timeout_seconds=5.0,
+            max_output_tokens=100,
+            max_input_chars=600,
+        ),
+        http_client=client,
+    )
+
+    with pytest.raises(LLMConfigurationError, match="timeout_seconds.*exceeds configured"):
+        provider.complete(ProviderRequest("sys", "usr", timeout_seconds=10.0, max_output_tokens=50))
+
+    with pytest.raises(LLMConfigurationError, match="max_output_tokens.*exceeds configured"):
+        provider.complete(ProviderRequest("sys", "usr", timeout_seconds=5.0, max_output_tokens=200))
+
+    with pytest.raises(LLMConfigurationError, match="max_input_chars"):
+        provider.complete(ProviderRequest("sys", "x" * 601, timeout_seconds=5.0, max_output_tokens=50))
+
+    client.post.assert_not_called()
+    client.stream.assert_not_called()
+
+
+def test_openai_provider_sends_zero_tool_json_request_and_inherits_config_limits():
     captured = {}
 
     class FakeResponse:
         status_code = 200
-
-        def json(self):
-            return {
-                "choices": [
-                    {
-                        "message": {
-                            "content": '{"executive_summary":"ok"}',
-                        }
-                    }
-                ]
-            }
+        headers = {}
+        content = b'{"choices":[{"message":{"content":"{\\"executive_summary\\":\\"ok\\"}"}}]}'
 
     class FakeHttpClient:
         def post(self, url, *, headers, json, timeout):
@@ -117,17 +152,12 @@ def test_openai_provider_sends_zero_tool_json_request_and_extracts_content():
             model="gpt-4o-mini",
             api_key="sk-test-key-000000000000",
             base_url="https://api.openai.com/v1/",
+            timeout_seconds=12.5,
+            max_output_tokens=300,
         ),
         http_client=FakeHttpClient(),
     )
-    response = provider.complete(
-        ProviderRequest(
-            system_prompt="sys",
-            user_prompt="usr",
-            timeout_seconds=12.5,
-            max_output_tokens=300,
-        )
-    )
+    response = provider.complete(ProviderRequest(system_prompt="sys", user_prompt="usr"))
 
     assert response.content == '{"executive_summary":"ok"}'
     assert response.provider == "openai"
@@ -139,6 +169,95 @@ def test_openai_provider_sends_zero_tool_json_request_and_extracts_content():
     assert captured["json"]["response_format"] == {"type": "json_object"}
     assert "tools" not in captured["json"]
     assert "functions" not in captured["json"]
+
+
+def test_openai_provider_enforces_hard_wall_clock_deadline_on_slow_stream(monkeypatch):
+    clock = iter([100.0, 102.0, 106.0])
+    monkeypatch.setattr(llm_provider.time, "monotonic", lambda: next(clock))
+    chunks_consumed = 0
+
+    class SlowStreamResponse:
+        status_code = 200
+        headers = {}
+
+        def iter_bytes(self):
+            nonlocal chunks_consumed
+            for part in (b'{"choices":', b'[{"message":', b'{"content":"late"}}]}'):
+                chunks_consumed += 1
+                yield part
+
+    class SlowStreamClient:
+        @contextmanager
+        def stream(self, method, url, *, headers, json, timeout):
+            yield SlowStreamResponse()
+
+    provider = OpenAICompatibleProvider(
+        ProviderConfig(api_key="sk-test-key-000000000000", timeout_seconds=5.0),
+        http_client=SlowStreamClient(),
+    )
+
+    with pytest.raises(LLMTimeoutError, match="exceeded total deadline of 5s"):
+        provider.complete(ProviderRequest("sys", "usr"))
+
+    assert chunks_consumed == 2
+
+
+def test_openai_provider_aborts_oversized_streaming_http_body_mid_stream():
+    chunks_consumed = 0
+
+    class HugeStreamResponse:
+        status_code = 200
+        headers = {}
+
+        def iter_bytes(self):
+            nonlocal chunks_consumed
+            for _ in range(100):
+                chunks_consumed += 1
+                yield b"a" * 16_384
+
+    class HugeStreamClient:
+        @contextmanager
+        def stream(self, method, url, *, headers, json, timeout):
+            yield HugeStreamResponse()
+
+    provider = OpenAICompatibleProvider(
+        ProviderConfig(api_key="sk-test-key-000000000000"),
+        http_client=HugeStreamClient(),
+    )
+
+    with pytest.raises(LLMResponseError, match=f"exceeds maximum size \\({MAX_RESPONSE_BYTES} bytes\\)"):
+        provider.complete(ProviderRequest("sys", "usr"))
+
+    # Stopped immediately after crossing 64 KiB (5 * 16 KiB = 80 KiB), never read all 100 chunks.
+    assert chunks_consumed == 5
+
+
+def test_openai_provider_rejects_oversized_content_length_before_reading():
+    iter_called = False
+
+    class OversizedHeaderResponse:
+        status_code = 200
+        headers = {"Content-Length": str(MAX_RESPONSE_BYTES + 1)}
+
+        def iter_bytes(self):
+            nonlocal iter_called
+            iter_called = True
+            yield b"{}"
+
+    class HeaderClient:
+        @contextmanager
+        def stream(self, method, url, *, headers, json, timeout):
+            yield OversizedHeaderResponse()
+
+    provider = OpenAICompatibleProvider(
+        ProviderConfig(api_key="sk-test-key-000000000000"),
+        http_client=HeaderClient(),
+    )
+
+    with pytest.raises(LLMResponseError, match="exceeds maximum size"):
+        provider.complete(ProviderRequest("sys", "usr"))
+
+    assert not iter_called
 
 
 def test_openai_provider_maps_timeout_and_http_errors_without_leaking_api_key():
@@ -166,8 +285,7 @@ def test_openai_provider_maps_timeout_and_http_errors_without_leaking_api_key():
 def test_openai_provider_rejects_malformed_provider_payload():
     class BadPayloadClient:
         def post(self, *args, **kwargs):
-            resp = Mock(status_code=200)
-            resp.json.return_value = {"choices": [{"message": {"content": "   "}}]}
+            resp = Mock(status_code=200, headers={}, content=b'{"choices":[{"message":{"content":"   "}}]}')
             return resp
 
     provider = OpenAICompatibleProvider(
