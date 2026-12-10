@@ -11,6 +11,8 @@ from pr_risk.diff_stats import DiffStats
 from pr_risk.llm_provider import (
     LLMConfigurationError,
     LLMResponseError,
+    OpenAICompatibleProvider,
+    ProviderConfig,
     ProviderRequest,
     ProviderResponse,
 )
@@ -307,6 +309,60 @@ def test_parse_and_validate_summary_handles_code_fences_and_rejects_bad_schemas(
                 provider="stub",
                 model="stub-1",
             )
+
+    with pytest.raises(LLMResponseError, match="valid JSON") as exc_info:
+        parse_and_validate_summary(
+            "[" * 5000 + "]" * 5000,
+            valid_evidence_ids=set(),
+            provider="stub",
+            model="stub-1",
+        )
+    assert isinstance(exc_info.value.__cause__, RecursionError)
+
+
+def test_generate_evidence_summary_inherits_provider_config_budgets():
+    risk_result, changed_files, stats, execution = _sample_analysis()
+    captured = {}
+
+    class FakeHttpClient:
+        def post(self, url, *, headers, json, timeout):
+            captured["timeout"] = timeout
+            captured["max_tokens"] = json["max_tokens"]
+            captured["user_prompt"] = json["messages"][1]["content"]
+            content = (
+                '{"executive_summary":"Inherited budgets ok.",'
+                '"reviewer_focus_areas":[],'
+                '"potential_regression_hypotheses":[],'
+                '"suggested_tests":[],'
+                '"referenced_evidence_ids":[]}'
+            )
+            body = json_lib_dumps({"choices": [{"message": {"content": content}}]}).encode("utf-8")
+            return type("Resp", (), {"status_code": 200, "headers": {}, "content": body})()
+
+    json_lib_dumps = json.dumps
+    provider = OpenAICompatibleProvider(
+        ProviderConfig(
+            api_key="sk-test-key-000000000000",
+            timeout_seconds=5.0,
+            max_output_tokens=150,
+            max_input_chars=1200,
+        ),
+        http_client=FakeHttpClient(),
+    )
+
+    summary = generate_evidence_summary(
+        risk_result=risk_result,
+        recommendation="do_not_merge_until_build_passes",
+        changed_files=changed_files,
+        diff_stats=stats,
+        provider=provider,
+        execution_result=execution,
+    )
+
+    assert summary.executive_summary == "Inherited budgets ok."
+    assert captured["timeout"] == 5.0
+    assert captured["max_tokens"] == 150
+    assert len(captured["user_prompt"]) <= 1200
 
 
 def test_prioritized_evidence_truncation_keeps_execution_and_scoring_and_prunes_dangling_refs():

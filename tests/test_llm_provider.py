@@ -1,6 +1,8 @@
-from contextlib import contextmanager
+import asyncio
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import FrozenInstanceError
 import sys
+import time
 from unittest.mock import Mock
 
 import pytest
@@ -302,3 +304,56 @@ def test_openai_provider_reports_missing_optional_httpx_dependency(monkeypatch):
 
     with pytest.raises(LLMProviderError, match=r"pr-risk\[llm\]"):
         provider.complete(ProviderRequest("sys", "usr"))
+
+
+def test_openai_provider_interrupts_blocking_async_stream_at_deadline():
+    cancelled = False
+
+    class BlockingAsyncResponse:
+        status_code = 200
+        headers = {}
+
+        async def aiter_bytes(self):
+            nonlocal cancelled
+            yield b'{"choices":'
+            try:
+                await asyncio.sleep(5.0)
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+            yield b"[]}"
+
+    class BlockingAsyncClient:
+        @asynccontextmanager
+        async def astream(self, method, url, *, headers, json, timeout):
+            yield BlockingAsyncResponse()
+
+    provider = OpenAICompatibleProvider(
+        ProviderConfig(api_key="sk-test-key-000000000000", timeout_seconds=0.05),
+        http_client=BlockingAsyncClient(),
+    )
+
+    start = time.monotonic()
+    with pytest.raises(LLMTimeoutError, match="exceeded total deadline"):
+        provider.complete(ProviderRequest("sys", "usr"))
+    elapsed = time.monotonic() - start
+
+    assert cancelled is True
+    assert elapsed < 1.0
+
+
+def test_openai_provider_converts_deeply_nested_json_recursion_error():
+    nested_body = b"[" * 5000 + b"]" * 5000
+
+    class NestedJsonClient:
+        def post(self, *args, **kwargs):
+            return Mock(status_code=200, headers={}, content=nested_body)
+
+    provider = OpenAICompatibleProvider(
+        ProviderConfig(api_key="sk-test-key-000000000000"),
+        http_client=NestedJsonClient(),
+    )
+
+    with pytest.raises(LLMResponseError, match="invalid JSON") as exc_info:
+        provider.complete(ProviderRequest("sys", "usr"))
+    assert isinstance(exc_info.value.__cause__, RecursionError)

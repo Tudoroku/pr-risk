@@ -12,6 +12,7 @@ from pr_risk.llm_provider import (
     DEFAULT_TIMEOUT_SECONDS,
     LLMConfigurationError,
     LLMResponseError,
+    ProviderConfig,
     ProviderRequest,
     SummaryProvider,
     validate_max_input_chars,
@@ -267,8 +268,8 @@ def parse_and_validate_summary(
 
     try:
         parsed = json.loads(cleaned)
-    except json.JSONDecodeError as exc:
-        raise LLMResponseError(f"LLM output is not valid JSON: {exc.msg}") from exc
+    except (json.JSONDecodeError, RecursionError, ValueError) as exc:
+        raise LLMResponseError(f"LLM output is not valid JSON: {exc}") from exc
 
     if not isinstance(parsed, dict):
         raise LLMResponseError("LLM output JSON must be an object")
@@ -339,14 +340,37 @@ def generate_evidence_summary(
     diff_stats: DiffStats,
     provider: SummaryProvider,
     execution_result: ExecutionResult | None = None,
-    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
-    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
-    max_input_chars: int = DEFAULT_MAX_INPUT_CHARS,
+    timeout_seconds: float | None = None,
+    max_output_tokens: int | None = None,
+    max_input_chars: int | None = None,
     strict_evidence_ids: bool = True,
 ) -> LLMSummary:
-    validated_timeout = validate_timeout(timeout_seconds)
-    validated_max_tokens = validate_max_output_tokens(max_output_tokens)
-    validated_max_input = validate_max_input_chars(max_input_chars)
+    provider_config = getattr(provider, "config", None)
+    default_timeout = (
+        provider_config.timeout_seconds
+        if isinstance(provider_config, ProviderConfig)
+        else DEFAULT_TIMEOUT_SECONDS
+    )
+    default_max_tokens = (
+        provider_config.max_output_tokens
+        if isinstance(provider_config, ProviderConfig)
+        else DEFAULT_MAX_OUTPUT_TOKENS
+    )
+    default_max_input = (
+        provider_config.max_input_chars
+        if isinstance(provider_config, ProviderConfig)
+        else DEFAULT_MAX_INPUT_CHARS
+    )
+
+    validated_timeout = validate_timeout(
+        timeout_seconds if timeout_seconds is not None else default_timeout
+    )
+    validated_max_tokens = validate_max_output_tokens(
+        max_output_tokens if max_output_tokens is not None else default_max_tokens
+    )
+    validated_max_input = validate_max_input_chars(
+        max_input_chars if max_input_chars is not None else default_max_input
+    )
 
     summary_input = build_summary_input(
         risk_result=risk_result,

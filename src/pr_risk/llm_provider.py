@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
+import inspect
 import json
 import math
 import os
@@ -283,10 +285,7 @@ class OpenAICompatibleProvider:
         payload: dict[str, object],
         timeout: float,
     ) -> dict[str, Any]:
-        if self._http_client is not None:
-            client = self._http_client
-            timeout_exc_types: tuple[type[BaseException], ...] = (TimeoutError,)
-        else:
+        if self._http_client is None:
             try:
                 import httpx
             except ImportError as exc:
@@ -294,9 +293,35 @@ class OpenAICompatibleProvider:
                     "Optional dependency 'httpx' is required for LLM summaries. "
                     "Install with: pip install 'pr-risk[llm]'"
                 ) from exc
-            client = httpx
-            timeout_exc_types = (TimeoutError, httpx.TimeoutException)
+            raw_bytes = self._run_async_with_deadline(
+                self._read_httpx_async_stream(
+                    httpx_module=httpx,
+                    endpoint=endpoint,
+                    headers=headers,
+                    payload=payload,
+                    timeout=timeout,
+                ),
+                timeout=timeout,
+                timeout_exc_types=(TimeoutError, asyncio.TimeoutError, httpx.TimeoutException),
+            )
+            return _parse_json_body_bytes(raw_bytes)
 
+        client = self._http_client
+        if hasattr(client, "astream"):
+            raw_bytes = self._run_async_with_deadline(
+                self._read_injected_async_stream(
+                    client=client,
+                    endpoint=endpoint,
+                    headers=headers,
+                    payload=payload,
+                    timeout=timeout,
+                ),
+                timeout=timeout,
+                timeout_exc_types=(TimeoutError, asyncio.TimeoutError),
+            )
+            return _parse_json_body_bytes(raw_bytes)
+
+        # Injected synchronous clients use cooperative deadline enforcement.
         deadline = time.monotonic() + timeout
         if hasattr(client, "stream"):
             raw_bytes = self._read_streaming_response(
@@ -306,7 +331,7 @@ class OpenAICompatibleProvider:
                 payload=payload,
                 timeout=timeout,
                 deadline=deadline,
-                timeout_exc_types=timeout_exc_types,
+                timeout_exc_types=(TimeoutError,),
             )
             return _parse_json_body_bytes(raw_bytes)
 
@@ -317,8 +342,57 @@ class OpenAICompatibleProvider:
             payload=payload,
             timeout=timeout,
             deadline=deadline,
-            timeout_exc_types=timeout_exc_types,
+            timeout_exc_types=(TimeoutError,),
         )
+
+    def _run_async_with_deadline(
+        self,
+        coro: Any,
+        *,
+        timeout: float,
+        timeout_exc_types: tuple[type[BaseException], ...],
+    ) -> bytes:
+        async def _bounded() -> bytes:
+            return await asyncio.wait_for(coro, timeout=timeout)
+
+        try:
+            return asyncio.run(_bounded())
+        except LLMError:
+            raise
+        except timeout_exc_types as exc:
+            raise LLMTimeoutError(
+                f"LLM provider request exceeded total deadline of {timeout:g}s"
+            ) from exc
+        except Exception as exc:
+            raise LLMProviderError(f"LLM provider request failed: {type(exc).__name__}") from exc
+
+    async def _read_httpx_async_stream(
+        self,
+        *,
+        httpx_module: Any,
+        endpoint: str,
+        headers: dict[str, str],
+        payload: dict[str, object],
+        timeout: float,
+    ) -> bytes:
+        async with httpx_module.AsyncClient(timeout=httpx_module.Timeout(timeout)) as client:
+            async with client.stream("POST", endpoint, headers=headers, json=payload) as response:
+                return await _consume_async_stream_response(response)
+
+    async def _read_injected_async_stream(
+        self,
+        *,
+        client: Any,
+        endpoint: str,
+        headers: dict[str, str],
+        payload: dict[str, object],
+        timeout: float,
+    ) -> bytes:
+        stream_cm = client.astream("POST", endpoint, headers=headers, json=payload, timeout=timeout)
+        if inspect.isawaitable(stream_cm):
+            stream_cm = await stream_cm
+        async with stream_cm as response:
+            return await _consume_async_stream_response(response)
 
     def _read_streaming_response(
         self,
@@ -438,11 +512,27 @@ def _check_content_length_header(response: Any) -> None:
         )
 
 
+async def _consume_async_stream_response(response: Any) -> bytes:
+    _check_status_code(response)
+    _check_content_length_header(response)
+
+    chunks = bytearray()
+    async for chunk in response.aiter_bytes():
+        if not isinstance(chunk, (bytes, bytearray)):
+            raise LLMResponseError("LLM provider stream yielded non-bytes chunk")
+        chunks.extend(chunk)
+        if len(chunks) > MAX_RESPONSE_BYTES:
+            raise LLMResponseError(
+                f"LLM provider HTTP body exceeds maximum size ({MAX_RESPONSE_BYTES} bytes)"
+            )
+    return bytes(chunks)
+
+
 def _parse_json_body_bytes(raw_bytes: bytes) -> dict[str, Any]:
     try:
         data = json.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise LLMResponseError("LLM provider returned non-JSON HTTP response") from exc
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError) as exc:
+        raise LLMResponseError("LLM provider returned invalid JSON HTTP response") from exc
     if not isinstance(data, dict):
         raise LLMResponseError("LLM provider JSON response must be an object")
     return data
