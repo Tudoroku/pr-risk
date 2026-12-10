@@ -162,11 +162,12 @@ def test_render_markdown_report_includes_analysis_metadata_when_provided():
     assert f"- Config source: `git-ref` (`origin/main:.pr-risk.toml`, `{'a' * 40}`)" in output
 
 
-def test_render_markdown_report_includes_structured_evidence_table():
+def test_render_markdown_report_includes_structured_evidence_table_and_uncapped_score():
     output = render_markdown_report(
         risk_result=RiskResult(
-            score=40,
-            level="MEDIUM",
+            score=100,
+            uncapped_score=140,
+            level="HIGH",
             reasons=["Header/API files changed", "API-like header changes detected"],
             evidence=[
                 EvidenceItem(
@@ -174,30 +175,40 @@ def test_render_markdown_report_includes_structured_evidence_table():
                     rule="header_api_files_changed",
                     category="api",
                     file="include/widget.hpp",
-                    lines=(),
+                    old_file=None,
+                    old_lines=(),
+                    new_lines=(),
                     observation="Header/API files changed (include/widget.hpp)",
                     points=25,
                     confidence="deterministic",
+                    kind="scoring",
                 ),
                 EvidenceItem(
                     id="API-002",
-                    rule="api_patch_signals",
+                    rule="api_patch_signal",
                     category="api",
                     file="include/widget.hpp",
-                    lines=(42, 48),
+                    old_file="include/old_widget.hpp",
+                    old_lines=(42,),
+                    new_lines=(58,),
                     observation="API-like header change detected in include/widget.hpp (function)",
-                    points=15,
-                    confidence="heuristic",
-                ),
-                EvidenceItem(
-                    id="TEST-001",
-                    rule="missing_tests",
-                    category="tests",
-                    file=None,
-                    lines=(),
-                    observation="No test files changed",
                     points=0,
                     confidence="heuristic",
+                    kind="observation",
+                ),
+                EvidenceItem(
+                    id="API-003",
+                    rule="api_patch_signals",
+                    category="api",
+                    file=None,
+                    old_file=None,
+                    old_lines=(),
+                    new_lines=(),
+                    observation="API-like header changes detected (include/widget.hpp)",
+                    points=15,
+                    confidence="heuristic",
+                    kind="scoring",
+                    related_ids=("API-002",),
                 ),
             ],
         ),
@@ -206,14 +217,15 @@ def test_render_markdown_report_includes_structured_evidence_table():
         cmake_signals=[],
         api_signals=["API-like header change detected in include/widget.hpp"],
         execution_result=None,
-        recommendation="careful_review",
+        recommendation="require_senior_review",
     )
 
+    assert "**Risk:** HIGH - 100/100 (uncapped: 140)" in output
     assert "### Evidence" in output
-    assert "| ID | Rule | Points | Confidence | Location | Observation |" in output
-    assert "| `API-001` | `header_api_files_changed` | +25 | deterministic | `include/widget.hpp` | Header/API files changed (include/widget.hpp) |" in output
-    assert "| `API-002` | `api_patch_signals` | +15 | heuristic | `include/widget.hpp:42,48` | API-like header change detected in include/widget.hpp (function) |" in output
-    assert "| `TEST-001` | `missing_tests` | +0 | heuristic | — | No test files changed |" in output
+    assert "| ID | Kind | Rule | Points | Confidence | Location | Observation |" in output
+    assert "| `API-001` | scoring | `header_api_files_changed` | +25 | deterministic | `include/widget.hpp` | Header/API files changed (include/widget.hpp) |" in output
+    assert "| `API-002` | observation | `api_patch_signal` | — | heuristic | `include/old_widget.hpp -> include/widget.hpp (old:42, new:58)` | API-like header change detected in include/widget.hpp (function) |" in output
+    assert "| `API-003` | scoring | `api_patch_signals` | +15 | heuristic | — | API-like header changes detected (include/widget.hpp) (refs: `API-002`) |" in output
 
 
 def _command_result(

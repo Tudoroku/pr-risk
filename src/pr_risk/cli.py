@@ -126,10 +126,10 @@ def _run_analyze(
         return 1
 
     stats = diff_stats.parse_numstat(numstat_text)
-    cmake_signals = cmake_analysis.analyze_cmake_changes(patch_text)
-    api_signals = api_change.analyze_api_changes(patch_text)
     cmake_signal_details = cmake_analysis.analyze_cmake_change_details(patch_text)
+    cmake_signals = cmake_analysis.signals_from_details(cmake_signal_details)
     api_signal_details = api_change.analyze_api_change_details(patch_text)
+    api_signals = api_change.signals_from_details(api_signal_details)
     execution_result = None
     repo_path = Path(repo)
 
@@ -269,6 +269,7 @@ def _json_report(
 ) -> dict[str, object]:
     payload: dict[str, object] = {
         "score": result.score,
+        "uncapped_score": result.uncapped_score,
         "level": result.level,
         "recommendation": recommendation.recommend_review(result, execution_result),
         "changed_files": changed_files,
@@ -292,13 +293,17 @@ def _json_report(
 def _json_evidence_item(item: risk.EvidenceItem) -> dict[str, object]:
     return {
         "id": item.id,
+        "kind": item.kind,
         "rule": item.rule,
         "category": item.category,
         "file": item.file,
-        "lines": list(item.lines),
+        "old_file": item.old_file,
+        "old_lines": list(item.old_lines),
+        "new_lines": list(item.new_lines),
         "observation": item.observation,
         "points": item.points,
         "confidence": item.confidence,
+        "related_ids": list(item.related_ids),
     }
 
 

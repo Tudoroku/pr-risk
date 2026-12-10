@@ -23,6 +23,7 @@ class PatchLine:
     change_type: str
     content: str
     line_number: int | None = None
+    old_file_path: str | None = None
 
 
 def iter_changed_lines(patch_text: str) -> Iterable[PatchLine]:
@@ -71,12 +72,25 @@ def iter_changed_lines(patch_text: str) -> Iterable[PatchLine]:
         if line.startswith("\\ "):
             continue
 
+        renamed_from = old_file if old_file and old_file != current_file else None
         if line.startswith("+"):
-            yield PatchLine(current_file, "added", line[1:], line_number=new_line)
+            yield PatchLine(
+                current_file,
+                "added",
+                line[1:],
+                line_number=new_line,
+                old_file_path=renamed_from,
+            )
             if new_line is not None:
                 new_line += 1
         elif line.startswith("-"):
-            yield PatchLine(current_file, "removed", line[1:], line_number=old_line)
+            yield PatchLine(
+                current_file,
+                "removed",
+                line[1:],
+                line_number=old_line,
+                old_file_path=renamed_from,
+            )
             if old_line is not None:
                 old_line += 1
         elif line.startswith(" "):

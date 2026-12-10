@@ -159,23 +159,26 @@ diff --git a/include/third.hxx b/include/third.hxx
     ]
 
 
-def test_analyze_api_change_details_tracks_file_lines_and_declaration_kinds():
-    patch = """diff --git a/include/widget.hpp b/include/widget.hpp
---- a/include/widget.hpp
-+++ b/include/widget.hpp
-@@ -10,0 +11,3 @@
-+class Widget;
-+// comment ignored
-+int compute(int x);
-@@ -40,0 +44 @@
-+auto build() -> int;
+def test_analyze_api_change_details_separates_old_new_lines_and_preserves_renames():
+    patch = """diff --git a/include/old_net.hpp b/include/network.hpp
+similarity index 80%
+rename from include/old_net.hpp
+rename to include/network.hpp
+--- a/include/old_net.hpp
++++ b/include/network.hpp
+@@ -42,1 +58,2 @@
+-void connect(int port);
++bool connect(int port);
++class Socket;
 """
 
     assert analyze_api_change_details(patch) == [
         ApiSignalDetail(
-            signal="API-like header change detected in include/widget.hpp",
-            file_path="include/widget.hpp",
-            lines=(11, 13, 44),
-            declaration_kinds=("class", "function"),
+            signal="API-like header change detected in include/network.hpp",
+            file_path="include/network.hpp",
+            old_lines=(42,),
+            new_lines=(58, 59),
+            declaration_kinds=("function", "class"),
+            old_file_path="include/old_net.hpp",
         )
     ]

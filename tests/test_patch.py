@@ -177,6 +177,18 @@ rename to src/pure_new.cpp
 """
 
     assert list(iter_changed_lines(patch)) == [
-        PatchLine("include/new b/widget.hpp", "removed", "void old_api();", line_number=3),
-        PatchLine("include/new b/widget.hpp", "added", "void new_api();", line_number=3),
+        PatchLine(
+            "include/new b/widget.hpp",
+            "removed",
+            "void old_api();",
+            line_number=3,
+            old_file_path="include/old b/widget.hpp",
+        ),
+        PatchLine(
+            "include/new b/widget.hpp",
+            "added",
+            "void new_api();",
+            line_number=3,
+            old_file_path="include/old b/widget.hpp",
+        ),
     ]

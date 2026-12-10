@@ -71,10 +71,14 @@ class EvidenceItem:
     rule: str
     category: str
     file: str | None
-    lines: tuple[int, ...]
+    old_file: str | None
+    old_lines: tuple[int, ...]
+    new_lines: tuple[int, ...]
     observation: str
     points: int
     confidence: str
+    kind: str = "scoring"
+    related_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -83,6 +87,11 @@ class RiskResult:
     level: str
     reasons: list[str]
     evidence: list[EvidenceItem] = field(default_factory=list)
+    uncapped_score: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.uncapped_score is None:
+            object.__setattr__(self, "uncapped_score", self.score)
 
 
 class _EvidenceBuilder:
@@ -100,7 +109,11 @@ class _EvidenceBuilder:
         points: int,
         confidence: str,
         file: str | None = None,
-        lines: tuple[int, ...] = (),
+        old_file: str | None = None,
+        old_lines: tuple[int, ...] = (),
+        new_lines: tuple[int, ...] = (),
+        kind: str = "scoring",
+        related_ids: tuple[str, ...] = (),
     ) -> EvidenceItem:
         next_index = self._counters.get(prefix, 0) + 1
         self._counters[prefix] = next_index
@@ -109,10 +122,14 @@ class _EvidenceBuilder:
             rule=rule,
             category=category,
             file=file,
-            lines=lines,
+            old_file=old_file,
+            old_lines=old_lines,
+            new_lines=new_lines,
             observation=observation,
             points=points,
             confidence=confidence,
+            kind=kind,
+            related_ids=related_ids,
         )
         self.items.append(item)
         return item
@@ -137,16 +154,17 @@ def calculate_risk(
         execution_score, execution_reasons = _execution_score(
             execution_result, policy.weights, evidence
         )
-        score += execution_score
+        raw_score = score + execution_score
         reasons.append("No changed files")
         reasons.extend(execution_reasons)
 
-        score = min(score, MAX_RISK_SCORE)
+        score = min(raw_score, MAX_RISK_SCORE)
         return RiskResult(
             score=score,
             level=_risk_level(score, policy.thresholds),
             reasons=reasons,
             evidence=evidence.items,
+            uncapped_score=raw_score,
         )
 
     if all(_is_documentation_file(path) for path in changed_files):
@@ -155,6 +173,7 @@ def calculate_risk(
             level="LOW",
             reasons=["Only documentation files changed"],
             evidence=[],
+            uncapped_score=0,
         )
 
     cmake_files = [path for path in changed_files if _is_cmake_file(path)]
@@ -241,12 +260,18 @@ def calculate_risk(
     if effective_cmake_signals:
         score += CMAKE_PATCH_SIGNAL_SCORE
         reasons.append("CMake patch signals detected")
-        _add_cmake_patch_evidence(evidence, effective_cmake_signals, cmake_signal_details)
-
-        if any(signal in SENSITIVE_CMAKE_SIGNALS for signal in effective_cmake_signals):
+        has_sensitive_cmake = any(
+            signal in SENSITIVE_CMAKE_SIGNALS for signal in effective_cmake_signals
+        )
+        if has_sensitive_cmake:
             score += SENSITIVE_CMAKE_PATCH_SIGNAL_SCORE
             reasons.append("Build/link/package configuration changed")
-            _add_sensitive_cmake_evidence(evidence, effective_cmake_signals, cmake_signal_details)
+        _add_cmake_patch_evidence(
+            evidence,
+            effective_cmake_signals,
+            cmake_signal_details,
+            has_sensitive=has_sensitive_cmake,
+        )
 
     effective_api_signals = (
         api_signals
@@ -292,18 +317,19 @@ def calculate_risk(
     execution_score, execution_reasons = _execution_score(
         execution_result, policy.weights, evidence
     )
-    score += execution_score
+    raw_score = score + execution_score
     reasons.extend(execution_reasons)
 
     if not reasons:
         reasons.append("Only low-risk files changed")
 
-    score = min(score, MAX_RISK_SCORE)
+    score = min(raw_score, MAX_RISK_SCORE)
     return RiskResult(
         score=score,
         level=_risk_level(score, policy.thresholds),
         reasons=reasons,
         evidence=evidence.items,
+        uncapped_score=raw_score,
     )
 
 
@@ -323,24 +349,30 @@ def _add_cmake_patch_evidence(
     evidence: _EvidenceBuilder,
     cmake_signals: list[str],
     details: list[CMakeSignalDetail] | None,
+    *,
+    has_sensitive: bool,
 ) -> None:
+    all_obs_ids: list[str] = []
+    sensitive_obs_ids: list[str] = []
+
     if details:
-        for index, detail in enumerate(details):
-            points = CMAKE_PATCH_SIGNAL_SCORE if index == 0 else 0
-            observation = f"CMake patch signal: {detail.signal} ({detail.command})"
-            if index > 0:
-                observation = f"{observation}; category score already applied"
-            evidence.add(
+        for detail in details:
+            obs = evidence.add(
                 prefix="CMAKE",
-                rule="cmake_patch_signals",
+                rule="cmake_patch_signal",
                 category="cmake",
                 file=detail.file_path,
-                lines=detail.lines,
-                observation=observation,
-                points=points,
+                old_file=detail.old_file_path,
+                old_lines=detail.old_lines,
+                new_lines=detail.new_lines,
+                observation=f"CMake patch signal: {detail.signal} ({detail.command})",
+                points=0,
                 confidence="heuristic",
+                kind="observation",
             )
-        return
+            all_obs_ids.append(obs.id)
+            if detail.signal in SENSITIVE_CMAKE_SIGNALS:
+                sensitive_obs_ids.append(obs.id)
 
     evidence.add(
         prefix="CMAKE",
@@ -350,43 +382,23 @@ def _add_cmake_patch_evidence(
         observation=f"CMake patch signals detected: {', '.join(cmake_signals)}",
         points=CMAKE_PATCH_SIGNAL_SCORE,
         confidence="heuristic",
+        kind="scoring",
+        related_ids=tuple(all_obs_ids),
     )
 
-
-def _add_sensitive_cmake_evidence(
-    evidence: _EvidenceBuilder,
-    cmake_signals: list[str],
-    details: list[CMakeSignalDetail] | None,
-) -> None:
-    sensitive_details = [d for d in (details or []) if d.signal in SENSITIVE_CMAKE_SIGNALS]
-    if sensitive_details:
-        for index, detail in enumerate(sensitive_details):
-            points = SENSITIVE_CMAKE_PATCH_SIGNAL_SCORE if index == 0 else 0
-            observation = f"Build/link/package configuration changed: {detail.signal} ({detail.command})"
-            if index > 0:
-                observation = f"{observation}; sensitive CMake score already applied"
-            evidence.add(
-                prefix="CMAKE",
-                rule="sensitive_cmake_patch_signals",
-                category="cmake",
-                file=detail.file_path,
-                lines=detail.lines,
-                observation=observation,
-                points=points,
-                confidence="heuristic",
-            )
-        return
-
-    sensitive_signals = [signal for signal in cmake_signals if signal in SENSITIVE_CMAKE_SIGNALS]
-    evidence.add(
-        prefix="CMAKE",
-        rule="sensitive_cmake_patch_signals",
-        category="cmake",
-        file=None,
-        observation=f"Build/link/package configuration changed: {', '.join(sensitive_signals)}",
-        points=SENSITIVE_CMAKE_PATCH_SIGNAL_SCORE,
-        confidence="heuristic",
-    )
+    if has_sensitive:
+        sensitive_signals = [signal for signal in cmake_signals if signal in SENSITIVE_CMAKE_SIGNALS]
+        evidence.add(
+            prefix="CMAKE",
+            rule="sensitive_cmake_patch_signals",
+            category="cmake",
+            file=None,
+            observation=f"Build/link/package configuration changed: {', '.join(sensitive_signals)}",
+            points=SENSITIVE_CMAKE_PATCH_SIGNAL_SCORE,
+            confidence="heuristic",
+            kind="scoring",
+            related_ids=tuple(sensitive_obs_ids),
+        )
 
 
 def _add_api_patch_evidence(
@@ -394,38 +406,64 @@ def _add_api_patch_evidence(
     api_signals: list[str],
     details: list[ApiSignalDetail] | None,
 ) -> None:
+    obs_ids: list[str] = []
+
     if details:
-        for index, detail in enumerate(details):
-            points = API_PATCH_SIGNAL_SCORE if index == 0 else 0
+        for detail in details:
             kinds = f" ({', '.join(detail.declaration_kinds)})" if detail.declaration_kinds else ""
-            observation = f"{detail.signal}{kinds}"
-            if index > 0:
-                observation = f"{observation}; category score already applied"
-            evidence.add(
+            obs = evidence.add(
                 prefix="API",
-                rule="api_patch_signals",
+                rule="api_patch_signal",
                 category="api",
                 file=detail.file_path,
-                lines=detail.lines,
-                observation=observation,
-                points=points,
+                old_file=detail.old_file_path,
+                old_lines=detail.old_lines,
+                new_lines=detail.new_lines,
+                observation=f"{detail.signal}{kinds}",
+                points=0,
                 confidence="heuristic",
+                kind="observation",
             )
-        return
+            obs_ids.append(obs.id)
+    else:
+        for signal in api_signals:
+            file_path = signal[len(_API_SIGNAL_PREFIX) :] if signal.startswith(_API_SIGNAL_PREFIX) else None
+            obs = evidence.add(
+                prefix="API",
+                rule="api_patch_signal",
+                category="api",
+                file=file_path,
+                observation=signal,
+                points=0,
+                confidence="heuristic",
+                kind="observation",
+            )
+            obs_ids.append(obs.id)
 
-    for index, signal in enumerate(api_signals):
-        points = API_PATCH_SIGNAL_SCORE if index == 0 else 0
-        file_path = signal[len(_API_SIGNAL_PREFIX) :] if signal.startswith(_API_SIGNAL_PREFIX) else None
-        observation = signal if index == 0 else f"{signal}; category score already applied"
-        evidence.add(
-            prefix="API",
-            rule="api_patch_signals",
-            category="api",
-            file=file_path,
-            observation=observation,
-            points=points,
-            confidence="heuristic",
-        )
+    matched_files = [
+        detail.file_path
+        for detail in (details or [])
+    ] or [
+        signal[len(_API_SIGNAL_PREFIX) :]
+        for signal in api_signals
+        if signal.startswith(_API_SIGNAL_PREFIX)
+    ]
+    observation = (
+        _format_files_observation("API-like header changes detected", matched_files)
+        if matched_files
+        else "API-like header changes detected"
+    )
+    evidence.add(
+        prefix="API",
+        rule="api_patch_signals",
+        category="api",
+        file=None,
+        observation=observation,
+        points=API_PATCH_SIGNAL_SCORE,
+        confidence="heuristic",
+        kind="scoring",
+        related_ids=tuple(obs_ids),
+    )
 
 
 def _is_cmake_file(path: str) -> bool:
