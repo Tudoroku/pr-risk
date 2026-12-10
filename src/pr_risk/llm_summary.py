@@ -11,10 +11,13 @@ from pr_risk.llm_provider import (
     DEFAULT_MAX_OUTPUT_TOKENS,
     DEFAULT_TIMEOUT_SECONDS,
     LLMConfigurationError,
+    LLMProviderError,
     LLMResponseError,
+    LLMTimeoutError,
     ProviderConfig,
     ProviderRequest,
     SummaryProvider,
+    create_provider,
     validate_max_input_chars,
     validate_max_output_tokens,
     validate_timeout,
@@ -122,6 +125,34 @@ class LLMSummary:
             "suggested_tests": [claim.to_dict() for claim in self.suggested_tests],
             "referenced_evidence_ids": list(self.referenced_evidence_ids),
         }
+
+
+@dataclass(frozen=True)
+class ExplanationResult:
+    """Outcome of an opt-in advisory AI explanation request."""
+
+    status: str
+    advisory: bool = True
+    summary: LLMSummary | None = None
+    provider: str | None = None
+    model: str | None = None
+    error_type: str | None = None
+    error: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        if self.status == "ok" and self.summary is not None:
+            return {"status": "ok", **self.summary.to_dict()}
+        payload: dict[str, Any] = {
+            "status": "unavailable",
+            "advisory": True,
+            "error_type": self.error_type or "error",
+            "error": self.error or "Advisory AI summary unavailable.",
+        }
+        if self.provider is not None:
+            payload["provider"] = self.provider
+        if self.model is not None:
+            payload["model"] = self.model
+        return payload
 
 
 def build_summary_input(
@@ -261,6 +292,10 @@ def parse_and_validate_summary(
     model: str,
     strict_evidence_ids: bool = True,
 ) -> LLMSummary:
+    _reject_invalid_unicode(raw_content, "LLM output")
+    _reject_invalid_unicode(provider, "LLM provider name")
+    _reject_invalid_unicode(model, "LLM model name")
+
     cleaned = raw_content.strip()
     fence_match = _CODE_FENCE_RE.match(cleaned)
     if fence_match is not None:
@@ -402,6 +437,94 @@ def generate_evidence_summary(
     )
 
 
+def generate_advisory_explanation(
+    *,
+    risk_result: RiskResult,
+    recommendation: str,
+    changed_files: list[str],
+    diff_stats: DiffStats,
+    execution_result: ExecutionResult | None = None,
+    provider: SummaryProvider | None = None,
+    config: ProviderConfig | None = None,
+    strict_evidence_ids: bool = True,
+) -> ExplanationResult:
+    """Generate a non-authoritative AI explanation, degrading gracefully on any error."""
+    resolved_provider_name: str | None = (
+        provider.name if provider is not None else (config.provider if config is not None else None)
+    )
+    resolved_model_name: str | None = (
+        provider.model if provider is not None else (config.model if config is not None else None)
+    )
+    try:
+        active_provider = provider
+        if active_provider is None:
+            resolved_config = config if config is not None else ProviderConfig.from_env()
+            resolved_provider_name = resolved_config.provider
+            resolved_model_name = resolved_config.model
+            active_provider = create_provider(resolved_config)
+
+        summary = generate_evidence_summary(
+            risk_result=risk_result,
+            recommendation=recommendation,
+            changed_files=changed_files,
+            diff_stats=diff_stats,
+            provider=active_provider,
+            execution_result=execution_result,
+            strict_evidence_ids=strict_evidence_ids,
+        )
+        return ExplanationResult(
+            status="ok",
+            summary=summary,
+            provider=summary.provider,
+            model=summary.model,
+        )
+    except LLMConfigurationError as exc:
+        return ExplanationResult(
+            status="unavailable",
+            provider=resolved_provider_name,
+            model=resolved_model_name,
+            error_type="configuration",
+            error=_sanitize_error_message(str(exc)),
+        )
+    except LLMTimeoutError as exc:
+        return ExplanationResult(
+            status="unavailable",
+            provider=resolved_provider_name,
+            model=resolved_model_name,
+            error_type="timeout",
+            error=_sanitize_error_message(str(exc)),
+        )
+    except LLMProviderError as exc:
+        return ExplanationResult(
+            status="unavailable",
+            provider=resolved_provider_name,
+            model=resolved_model_name,
+            error_type="provider",
+            error=_sanitize_error_message(str(exc)),
+        )
+    except LLMResponseError as exc:
+        return ExplanationResult(
+            status="unavailable",
+            provider=resolved_provider_name,
+            model=resolved_model_name,
+            error_type="response",
+            error=_sanitize_error_message(str(exc)),
+        )
+    except Exception as exc:
+        return ExplanationResult(
+            status="unavailable",
+            provider=resolved_provider_name,
+            model=resolved_model_name,
+            error_type="unexpected",
+            error=f"Unexpected explanation failure ({type(exc).__name__})",
+        )
+
+
+def _sanitize_error_message(message: str) -> str:
+    cleaned = _sanitize_untrusted_text(message, MAX_FIELD_CHARS)
+    return cleaned or "Advisory AI summary unavailable."
+
+
 def _select_prioritized_evidence(
     evidence: list[EvidenceItem],
     *,
@@ -485,7 +608,8 @@ def _command_status(command_result: CommandResult | None) -> str:
 
 def _sanitize_untrusted_text(text: str, max_len: int) -> str:
     """Apply best-effort sanitization to untrusted repository text."""
-    sanitized = _CONTROL_CHARS_RE.sub(" ", text)
+    sanitized = text.encode("utf-8", errors="replace").decode("utf-8")
+    sanitized = _CONTROL_CHARS_RE.sub(" ", sanitized)
     sanitized = _DELIMITER_ESCAPE_RE.sub("[untrusted_pr_evidence]", sanitized)
     for pattern in _BEST_EFFORT_SECRET_PATTERNS:
         sanitized = pattern.sub("[REDACTED]", sanitized)
@@ -493,6 +617,13 @@ def _sanitize_untrusted_text(text: str, max_len: int) -> str:
     if len(sanitized) > max_len:
         return sanitized[: max_len - 3].rstrip() + "..."
     return sanitized
+
+
+def _reject_invalid_unicode(text: str, context: str) -> None:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise LLMResponseError(f"{context} contains invalid Unicode (unpaired surrogate)") from exc
 
 
 def _compact_json(payload: dict[str, Any]) -> str:
@@ -503,6 +634,7 @@ def _require_non_empty_string(data: dict[str, Any], key: str, *, max_len: int) -
     value = data.get(key)
     if not isinstance(value, str) or not value.strip():
         raise LLMResponseError(f"LLM output field '{key}' must be a non-empty string")
+    _reject_invalid_unicode(value, f"LLM output field '{key}'")
     cleaned = " ".join(_CONTROL_CHARS_RE.sub(" ", value).split())
     if not cleaned:
         raise LLMResponseError(f"LLM output field '{key}' must be a non-empty string")
@@ -530,6 +662,7 @@ def _require_evidence_id_list(
     for entry in value:
         if not isinstance(entry, str) or not entry.strip():
             raise LLMResponseError(f"LLM output field '{key}' must contain non-empty strings")
+        _reject_invalid_unicode(entry, f"LLM output field '{key}'")
         ref_id = entry.strip()
         if ref_id not in valid_evidence_ids:
             invalid_ids.append(ref_id)

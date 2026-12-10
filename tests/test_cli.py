@@ -2085,3 +2085,300 @@ def test_analyze_parses_patch_once_per_analyzer(monkeypatch, tmp_path, capsys):
     assert exit_code == 0
     assert cmake_patch_calls == 1
     assert api_patch_calls == 1
+
+
+def _init_sample_cpp_pr_repo(tmp_path):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for cmd in (
+        ["init", "-b", "main"],
+        ["config", "user.email", "test@example.com"],
+        ["config", "user.name", "Test User"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True, capture_output=True)
+
+    (repo / "include").mkdir()
+    (repo / "CMakeLists.txt").write_text("cmake_minimum_required(VERSION 3.20)\n", encoding="utf-8")
+    (repo / "include" / "widget.hpp").write_text("void draw(int x);\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "base"], check=True, capture_output=True)
+
+    # Introduce a high-risk CMake + public API header change on working tree.
+    (repo / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.20)\nfind_package(OpenSSL REQUIRED)\n",
+        encoding="utf-8",
+    )
+    (repo / "include" / "widget.hpp").write_text(
+        "bool draw(int x, bool strict);\n",
+        encoding="utf-8",
+    )
+    return repo
+
+
+def _clear_llm_env(monkeypatch):
+    for var in (
+        "PR_RISK_LLM_API_KEY",
+        "OPENAI_API_KEY",
+        "PR_RISK_LLM_PROVIDER",
+        "PR_RISK_LLM_MODEL",
+        "PR_RISK_LLM_BASE_URL",
+        "PR_RISK_LLM_TIMEOUT",
+        "PR_RISK_LLM_MAX_TOKENS",
+        "PR_RISK_LLM_MAX_INPUT_CHARS",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+
+@pytest.mark.parametrize("fail_on", ["never", "medium", "high"])
+def test_analyze_explain_never_changes_deterministic_result_or_ci_exit_code(
+    monkeypatch, tmp_path, capsys, fail_on
+):
+    from pr_risk import llm_provider
+
+    repo = _init_sample_cpp_pr_repo(tmp_path)
+    _clear_llm_env(monkeypatch)
+    base_args = [
+        "analyze",
+        "--repo",
+        str(repo),
+        "--base",
+        "main",
+        "--format",
+        "json",
+        "--ci",
+        "--fail-on",
+        fail_on,
+    ]
+    expected_exit = 0 if fail_on == "never" else 1
+
+    # 1. Baseline: --explain OFF
+    baseline_exit = cli.app(base_args)
+    baseline_payload = json.loads(capsys.readouterr().out)
+    assert baseline_exit == expected_exit
+    assert baseline_payload["level"] == "HIGH"
+    assert "explanation" not in baseline_payload
+    evidence_id = baseline_payload["evidence"][0]["id"]
+
+    # 2. --explain ON with missing credentials (graceful fallback)
+    missing_key_exit = cli.app([*base_args, "--explain"])
+    missing_key_payload = json.loads(capsys.readouterr().out)
+    assert missing_key_exit == baseline_exit
+    assert missing_key_payload["explanation"]["status"] == "unavailable"
+    assert missing_key_payload["explanation"]["advisory"] is True
+    assert missing_key_payload["explanation"]["error_type"] == "configuration"
+    missing_key_deterministic = {k: v for k, v in missing_key_payload.items() if k != "explanation"}
+    assert missing_key_deterministic == baseline_payload
+
+    # 3. --explain ON with successful stubbed provider
+    class StubProvider:
+        name = "openai"
+        model = "gpt-4o-mini"
+
+        def complete(self, request):
+            return llm_provider.ProviderResponse(
+                content=json.dumps(
+                    {
+                        "executive_summary": "High risk due to CMake dependency and header changes.",
+                        "reviewer_focus_areas": [
+                            {"text": "Review CMake OpenSSL dependency.", "evidence_ids": [evidence_id]}
+                        ],
+                        "potential_regression_hypotheses": [
+                            {"text": "Callers of draw() may need updates.", "evidence_ids": [evidence_id]}
+                        ],
+                        "suggested_tests": [
+                            {"text": "Verify clean build with OpenSSL.", "evidence_ids": [evidence_id]}
+                        ],
+                        "referenced_evidence_ids": [evidence_id],
+                    }
+                ),
+                provider="openai",
+                model="gpt-4o-mini",
+            )
+
+    monkeypatch.setenv("PR_RISK_LLM_API_KEY", "sk-test-key-000000000000")
+    monkeypatch.setattr("pr_risk.llm_summary.create_provider", lambda _cfg: StubProvider())
+
+    ok_exit = cli.app([*base_args, "--explain"])
+    ok_payload = json.loads(capsys.readouterr().out)
+    assert ok_exit == baseline_exit
+    assert ok_payload["explanation"]["status"] == "ok"
+    assert ok_payload["explanation"]["advisory"] is True
+    assert ok_payload["explanation"]["referenced_evidence_ids"] == [evidence_id]
+    ok_deterministic = {k: v for k, v in ok_payload.items() if k != "explanation"}
+    assert ok_deterministic == baseline_payload
+
+    # 4. --explain ON with timeout failure
+    class TimeoutProvider:
+        name = "openai"
+        model = "gpt-4o-mini"
+
+        def complete(self, request):
+            raise llm_provider.LLMTimeoutError("LLM provider request exceeded total deadline of 5s")
+
+    monkeypatch.setattr("pr_risk.llm_summary.create_provider", lambda _cfg: TimeoutProvider())
+    timeout_exit = cli.app([*base_args, "--explain"])
+    timeout_payload = json.loads(capsys.readouterr().out)
+    assert timeout_exit == baseline_exit
+    assert timeout_payload["explanation"]["status"] == "unavailable"
+    assert timeout_payload["explanation"]["error_type"] == "timeout"
+    timeout_deterministic = {k: v for k, v in timeout_payload.items() if k != "explanation"}
+    assert timeout_deterministic == baseline_payload
+
+    # 5. --explain ON with invalid/ungrounded LLM output under the SAME CI policy
+    class FabricatingProvider:
+        name = "openai"
+        model = "gpt-4o-mini"
+
+        def complete(self, request):
+            return llm_provider.ProviderResponse(
+                content=json.dumps(
+                    {
+                        "executive_summary": "Fabricated.",
+                        "reviewer_focus_areas": [
+                            {"text": "Check phantom ID.", "evidence_ids": ["FAKE-999"]}
+                        ],
+                        "potential_regression_hypotheses": [],
+                        "suggested_tests": [],
+                        "referenced_evidence_ids": ["FAKE-999"],
+                    }
+                ),
+                provider="openai",
+                model="gpt-4o-mini",
+            )
+
+    monkeypatch.setattr("pr_risk.llm_summary.create_provider", lambda _cfg: FabricatingProvider())
+    bad_resp_exit = cli.app([*base_args, "--explain"])
+    bad_resp_payload = json.loads(capsys.readouterr().out)
+    assert bad_resp_exit == baseline_exit
+    assert bad_resp_payload["explanation"]["status"] == "unavailable"
+    assert bad_resp_payload["explanation"]["error_type"] == "response"
+    bad_resp_deterministic = {k: v for k, v in bad_resp_payload.items() if k != "explanation"}
+    assert bad_resp_deterministic == baseline_payload
+
+    # 6. --explain ON with unpaired Unicode surrogate in provider JSON
+    class SurrogateProvider:
+        name = "openai"
+        model = "gpt-4o-mini"
+
+        def complete(self, request):
+            return llm_provider.ProviderResponse(
+                content=(
+                    '{"executive_summary":"Bad \\ud800 surrogate",'
+                    '"reviewer_focus_areas":[],'
+                    '"potential_regression_hypotheses":[],'
+                    '"suggested_tests":[],'
+                    '"referenced_evidence_ids":[]}'
+                ),
+                provider="openai",
+                model="gpt-4o-mini",
+            )
+
+    monkeypatch.setattr("pr_risk.llm_summary.create_provider", lambda _cfg: SurrogateProvider())
+    surrogate_exit = cli.app([*base_args, "--explain"])
+    surrogate_out = capsys.readouterr().out
+    surrogate_out.encode("utf-8")
+    surrogate_payload = json.loads(surrogate_out)
+    assert surrogate_exit == baseline_exit
+    assert surrogate_payload["explanation"]["status"] == "unavailable"
+    assert surrogate_payload["explanation"]["error_type"] == "response"
+    surrogate_deterministic = {k: v for k, v in surrogate_payload.items() if k != "explanation"}
+    assert surrogate_deterministic == baseline_payload
+
+
+@pytest.mark.parametrize("output_format", ["text", "markdown"])
+def test_analyze_explain_renders_success_and_fallback_in_text_and_markdown(
+    monkeypatch, tmp_path, capsys, output_format
+):
+    from pr_risk import llm_provider
+
+    repo = _init_sample_cpp_pr_repo(tmp_path)
+    _clear_llm_env(monkeypatch)
+
+    # Off by default -> no advisory section
+    assert cli.app(["analyze", "--repo", str(repo), "--base", "main", "--format", output_format]) == 0
+    off_out = capsys.readouterr().out
+    assert "AI Evidence Summary (Advisory)" not in off_out
+
+    # Graceful fallback on missing key -> exit 0, advisory unavailable notice printed
+    assert (
+        cli.app(["analyze", "--repo", str(repo), "--base", "main", "--format", output_format, "--explain"])
+        == 0
+    )
+    fallback_out = capsys.readouterr().out
+    assert "AI Evidence Summary (Advisory)" in fallback_out
+    assert "unavailable" in fallback_out
+    assert "Missing LLM API key" in fallback_out
+
+    # Successful provider -> advisory summary rendered with hypothesis framing
+    # Grab a valid evidence ID from deterministic JSON first
+    assert cli.app(["analyze", "--repo", str(repo), "--base", "main", "--format", "json"]) == 0
+    evidence_id = json.loads(capsys.readouterr().out)["evidence"][0]["id"]
+
+    class StubProvider:
+        name = "openai"
+        model = "gpt-4o-mini"
+
+        def complete(self, request):
+            return llm_provider.ProviderResponse(
+                content=json.dumps(
+                    {
+                        "executive_summary": "Advisory overview grounded in deterministic evidence.",
+                        "reviewer_focus_areas": [
+                            {"text": "Check public header signature.", "evidence_ids": [evidence_id]}
+                        ],
+                        "potential_regression_hypotheses": [
+                            {"text": "Existing callers might break on extra parameter.", "evidence_ids": [evidence_id]}
+                        ],
+                        "suggested_tests": [
+                            {"text": "Run downstream consumer build.", "evidence_ids": [evidence_id]}
+                        ],
+                        "referenced_evidence_ids": [evidence_id],
+                    }
+                ),
+                provider="openai",
+                model="gpt-4o-mini",
+            )
+
+    monkeypatch.setenv("PR_RISK_LLM_API_KEY", "sk-test-key-000000000000")
+    monkeypatch.setattr("pr_risk.llm_summary.create_provider", lambda _cfg: StubProvider())
+
+    assert (
+        cli.app(["analyze", "--repo", str(repo), "--base", "main", "--format", output_format, "--explain"])
+        == 0
+    )
+    ok_out = capsys.readouterr().out
+    assert "AI Evidence Summary (Advisory)" in ok_out
+    assert "Advisory overview grounded in deterministic evidence." in ok_out
+    assert "Hypothesis" in ok_out
+    assert evidence_id in ok_out
+
+    # Malformed provider string with unpaired Unicode surrogate degrades cleanly without UnicodeEncodeError
+    class SurrogateProvider:
+        name = "openai"
+        model = "gpt-4o-mini"
+
+        def complete(self, request):
+            return llm_provider.ProviderResponse(
+                content=(
+                    '{"executive_summary":"Bad \\ud800 surrogate",'
+                    '"reviewer_focus_areas":[],'
+                    '"potential_regression_hypotheses":[],'
+                    '"suggested_tests":[],'
+                    '"referenced_evidence_ids":[]}'
+                ),
+                provider="openai",
+                model="gpt-4o-mini",
+            )
+
+    monkeypatch.setattr("pr_risk.llm_summary.create_provider", lambda _cfg: SurrogateProvider())
+    assert (
+        cli.app(["analyze", "--repo", str(repo), "--base", "main", "--format", output_format, "--explain"])
+        == 0
+    )
+    surrogate_out = capsys.readouterr().out
+    surrogate_out.encode("utf-8")
+    assert "AI Evidence Summary (Advisory)" in surrogate_out
+    assert "unavailable" in surrogate_out
+    assert "invalid Unicode" in surrogate_out

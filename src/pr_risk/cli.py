@@ -50,6 +50,7 @@ def app(argv: list[str] | None = None) -> int:
             head=args.head,
             config_path=args.config,
             config_ref=args.config_ref,
+            explain=args.explain,
         )
 
     parser.print_help()
@@ -73,6 +74,12 @@ def _build_parser() -> argparse.ArgumentParser:
     analyze_parser.add_argument("--executor", default=None)
     analyze_parser.add_argument("--ci", action="store_true", default=False)
     analyze_parser.add_argument("--fail-on", choices=("never", "medium", "high"), default=None)
+    analyze_parser.add_argument(
+        "--explain",
+        action="store_true",
+        default=False,
+        help="generate an opt-in advisory AI evidence summary (never alters score or CI exit status)",
+    )
 
     return parser
 
@@ -102,6 +109,7 @@ def _run_analyze(
     head: str | None = None,
     config_path: str | None = None,
     config_ref: str | None = None,
+    explain: bool = False,
 ) -> int:
     try:
         diff_metadata = git_diff.resolve_diff_metadata(
@@ -184,6 +192,19 @@ def _run_analyze(
         **risk_kwargs,
     )
 
+    review_recommendation = recommendation.recommend_review(result, execution_result)
+    explanation = None
+    if explain:
+        from pr_risk import llm_summary
+
+        explanation = llm_summary.generate_advisory_explanation(
+            risk_result=result,
+            recommendation=review_recommendation,
+            changed_files=changed_files,
+            diff_stats=stats,
+            execution_result=execution_result,
+        )
+
     include_config_source = diff_metadata is not None or config_source.kind in {"file", "git-ref"}
     report_config_source = config_source if include_config_source else None
 
@@ -201,6 +222,7 @@ def _run_analyze(
                     execution_result,
                     diff_metadata=diff_metadata,
                     config_source=report_config_source,
+                    explanation=explanation,
                 )
             )
         )
@@ -210,6 +232,8 @@ def _run_analyze(
             md_kwargs["diff_metadata"] = diff_metadata
         if report_config_source is not None:
             md_kwargs["config_source"] = report_config_source
+        if explanation is not None:
+            md_kwargs["explanation"] = explanation
         print(
             markdown_report.render_markdown_report(
                 result,
@@ -218,7 +242,7 @@ def _run_analyze(
                 cmake_signals,
                 api_signals,
                 execution_result,
-                recommendation.recommend_review(result, execution_result),
+                review_recommendation,
                 **md_kwargs,
             ),
             end="",
@@ -229,6 +253,8 @@ def _run_analyze(
             report_kwargs["diff_metadata"] = diff_metadata
         if report_config_source is not None:
             report_kwargs["config_source"] = report_config_source
+        if explanation is not None:
+            report_kwargs["explanation"] = explanation
         report.print_report(
             changed_files, result, stats, cmake_signals, api_signals, execution_result, **report_kwargs
         )
@@ -238,6 +264,8 @@ def _run_analyze(
             report_kwargs["diff_metadata"] = diff_metadata
         if report_config_source is not None:
             report_kwargs["config_source"] = report_config_source
+        if explanation is not None:
+            report_kwargs["explanation"] = explanation
         report.print_report(changed_files, result, stats, cmake_signals, api_signals, **report_kwargs)
     if ci:
         configured_fail_on = execution_config.ci_fail_on if execution_config is not None else "never"
@@ -266,6 +294,7 @@ def _json_report(
     *,
     diff_metadata: git_diff.DiffMetadata | None = None,
     config_source: config.ConfigSource | None = None,
+    explanation: object | None = None,
 ) -> dict[str, object]:
     payload: dict[str, object] = {
         "score": result.score,
@@ -287,6 +316,8 @@ def _json_report(
         if config_source is not None:
             metadata["config_source"] = asdict(config_source)
         payload["metadata"] = metadata
+    if explanation is not None:
+        payload["explanation"] = explanation.to_dict()  # type: ignore[attr-defined]
     return payload
 
 

@@ -1,3 +1,7 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from rich import box
 from rich.console import Console
 from rich.table import Table
@@ -8,6 +12,9 @@ from pr_risk.git_diff import DiffMetadata
 from pr_risk.recommendation import recommend_review
 from pr_risk.risk import EvidenceItem, RiskResult
 from pr_risk.runner import CommandResult, ExecutionResult
+
+if TYPE_CHECKING:
+    from pr_risk.llm_summary import CitedClaim, ExplanationResult
 
 _RECOMMENDATION_MESSAGES = {
     "do_not_merge_until_build_passes": "Do not merge until build passes.",
@@ -29,6 +36,7 @@ def print_report(
     *,
     diff_metadata: DiffMetadata | None = None,
     config_source: ConfigSource | None = None,
+    explanation: ExplanationResult | None = None,
 ) -> None:
     console = Console()
 
@@ -52,6 +60,8 @@ def print_report(
     _print_patch_signals(console, cmake_signals or [], api_signals or [])
     if execution_result is not None:
         _print_execution_checks(console, execution_result)
+    if explanation is not None:
+        _print_explanation(console, explanation)
 
 
 def _print_analysis_metadata(
@@ -157,6 +167,81 @@ def _print_execution_checks(console: Console, execution_result: ExecutionResult)
 
     console.print(f"- Build: {_format_command_status(execution_result.build)}")
     console.print(f"- Test: {_format_test_status(execution_result)}")
+
+
+def _print_explanation(console: Console, explanation: ExplanationResult) -> None:
+    console.print("AI Evidence Summary (Advisory):")
+    console.print(
+        "Note: Advisory AI interpretation only; deterministic risk score, level, recommendation, and CI status are unaffected.",
+        markup=False,
+        soft_wrap=True,
+    )
+    if explanation.status != "ok" or explanation.summary is None:
+        error_type = _safe_utf8(explanation.error_type or "error")
+        console.print(f"- Status: unavailable ({error_type})", markup=False, soft_wrap=True)
+        if explanation.provider and explanation.model:
+            console.print(
+                f"- Provider: {_safe_utf8(explanation.provider)} ({_safe_utf8(explanation.model)})",
+                markup=False,
+                soft_wrap=True,
+            )
+        console.print(
+            f"- Notice: {_safe_utf8(explanation.error or 'Advisory AI summary unavailable.')}",
+            markup=False,
+            soft_wrap=True,
+        )
+        return
+
+    summary = explanation.summary
+    console.print(
+        f"Provider: {_safe_utf8(summary.provider)} ({_safe_utf8(summary.model)})",
+        markup=False,
+        soft_wrap=True,
+    )
+    console.print("Executive Summary:")
+    console.print(f"- {_safe_utf8(summary.executive_summary)}", markup=False, soft_wrap=True)
+
+    console.print("Reviewer Focus Areas:")
+    _print_cited_claims(console, summary.reviewer_focus_areas)
+
+    console.print("Potential Regression Scenarios (Hypotheses):")
+    _print_cited_claims(console, summary.potential_regression_hypotheses, prefix="[Hypothesis] ")
+
+    console.print("Suggested Additional Tests:")
+    _print_cited_claims(console, summary.suggested_tests)
+
+    if summary.referenced_evidence_ids:
+        refs = ", ".join(_safe_utf8(ref_id) for ref_id in summary.referenced_evidence_ids)
+        console.print(
+            f"Referenced Evidence IDs: {refs}",
+            markup=False,
+            soft_wrap=True,
+        )
+    else:
+        console.print("Referenced Evidence IDs: None")
+
+
+def _print_cited_claims(
+    console: Console,
+    claims: tuple[CitedClaim, ...],
+    *,
+    prefix: str = "",
+) -> None:
+    if not claims:
+        console.print("- None")
+        return
+
+    for claim in claims:
+        refs = (
+            f" [{', '.join(_safe_utf8(ref_id) for ref_id in claim.evidence_ids)}]"
+            if claim.evidence_ids
+            else ""
+        )
+        console.print(f"- {prefix}{_safe_utf8(claim.text)}{refs}", markup=False, soft_wrap=True)
+
+
+def _safe_utf8(text: str) -> str:
+    return text.encode("utf-8", errors="replace").decode("utf-8")
 
 
 def _format_test_status(execution_result: ExecutionResult) -> str:
