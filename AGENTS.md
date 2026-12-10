@@ -50,6 +50,8 @@ Keep code simple and modular:
 - `config.py`: `.pr-risk.toml` loading, validation, and execution defaults
 - `report.py`: terminal/text report output only
 - `markdown_report.py`: Markdown report rendering only
+- `llm_provider.py`: optional LLM provider protocol, config validation, and HTTP adapter (`pr-risk[llm]`) only
+- `llm_summary.py`: minimized structured-evidence prompt contract, sanitization, output validation, and advisory summary generation only
 - `docs/`: [GitHub Actions](docs/github-actions.md) and [GitLab CI](docs/gitlab-ci.md) usage guides
 - `tests/`: pytest tests
 
@@ -57,10 +59,12 @@ Important boundary:
 
 - Keep JSON rendering in `cli.py`, terminal text rendering in `report.py`, and Markdown rendering in `markdown_report.py`.
 - Keep CLI handling, report formatting, config parsing, and risk scoring outside both execution modules.
+- Keep `risk.py`, `recommendation.py`, execution runners, and diff/patch analyzers completely free of LLM imports or dependencies.
 
 ## Rules
 
-- Do not add AI/LLM code yet.
+- Keep LLM/AI features strictly isolated inside `llm_provider.py` and `llm_summary.py` (opt-in only, non-authoritative). Enabling AI, disabling AI, or losing API connectivity must never change the deterministic risk score, uncapped score, risk level, recommendation, evidence, or CI exit status.
+- Never allow an LLM to execute tools or commands, and never send captured build/test stdout/stderr, secrets, or raw repository source code/diffs to external providers by default.
 - Do not add a web app.
 - Keep GitHub and GitLab support limited to CLI output and CI workflow guidance. Do not add platform apps, API integration, automatic PR/MR comments, OAuth, or webhooks.
 - Do not add a database.

@@ -29,6 +29,9 @@ dependencies = [
 dev = [
     "pytest",
 ]
+llm = [
+    "httpx>=0.27",
+]
 
 [project.urls]
 Homepage = "https://github.com/Tudoroku/pr-risk"
