@@ -1,4 +1,4 @@
-from pr_risk.cmake_analysis import analyze_cmake_changes
+from pr_risk.cmake_analysis import CMakeSignalDetail, analyze_cmake_change_details, analyze_cmake_changes
 
 
 def _patch(file_path: str, changed_lines: list[str]) -> str:
@@ -89,3 +89,33 @@ def test_analyze_cmake_changes_detects_nested_cmakelists():
     patch = _patch("sub/module/CMakeLists.txt", ["+target_link_libraries(mod PRIVATE core)"])
 
     assert analyze_cmake_changes(patch) == ["Link dependencies changed"]
+
+
+def test_analyze_cmake_change_details_tracks_file_command_and_line_numbers():
+    patch = """diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -10,0 +11,2 @@
++target_link_libraries(app PRIVATE core)
++target_link_libraries(app PRIVATE Threads::Threads)
+diff --git a/sub/CMakeLists.txt b/sub/CMakeLists.txt
+--- a/sub/CMakeLists.txt
++++ b/sub/CMakeLists.txt
+@@ -3,0 +4 @@
++find_package(Boost REQUIRED)
+"""
+
+    assert analyze_cmake_change_details(patch) == [
+        CMakeSignalDetail(
+            signal="Link dependencies changed",
+            command="target_link_libraries",
+            file_path="CMakeLists.txt",
+            lines=(11, 12),
+        ),
+        CMakeSignalDetail(
+            signal="Package dependency changed",
+            command="find_package",
+            file_path="sub/CMakeLists.txt",
+            lines=(4,),
+        ),
+    ]

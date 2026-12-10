@@ -1,3 +1,5 @@
+from dataclasses import dataclass
+
 from pr_risk.patch import iter_changed_lines
 
 
@@ -12,9 +14,18 @@ _CMAKE_SIGNALS = (
 )
 
 
-def analyze_cmake_changes(patch_text: str) -> list[str]:
-    signals: list[str] = []
-    seen: set[str] = set()
+@dataclass(frozen=True)
+class CMakeSignalDetail:
+    signal: str
+    command: str
+    file_path: str
+    lines: tuple[int, ...] = ()
+
+
+def analyze_cmake_change_details(patch_text: str) -> list[CMakeSignalDetail]:
+    ordered_keys: list[tuple[str, str]] = []
+    commands_by_key: dict[tuple[str, str], str] = {}
+    lines_by_key: dict[tuple[str, str], list[int]] = {}
 
     for changed_line in iter_changed_lines(patch_text):
         if not _is_cmake_file(changed_line.file_path):
@@ -25,9 +36,34 @@ def analyze_cmake_changes(patch_text: str) -> list[str]:
             continue
 
         for command, signal in _CMAKE_SIGNALS:
-            if command in content and signal not in seen:
-                signals.append(signal)
-                seen.add(signal)
+            if command in content:
+                key = (signal, changed_line.file_path)
+                if key not in commands_by_key:
+                    ordered_keys.append(key)
+                    commands_by_key[key] = command
+                    lines_by_key[key] = []
+                if changed_line.line_number is not None:
+                    lines_by_key[key].append(changed_line.line_number)
+
+    return [
+        CMakeSignalDetail(
+            signal=signal,
+            command=commands_by_key[(signal, file_path)],
+            file_path=file_path,
+            lines=tuple(sorted(set(lines_by_key[(signal, file_path)]))),
+        )
+        for signal, file_path in ordered_keys
+    ]
+
+
+def analyze_cmake_changes(patch_text: str) -> list[str]:
+    signals: list[str] = []
+    seen: set[str] = set()
+
+    for detail in analyze_cmake_change_details(patch_text):
+        if detail.signal not in seen:
+            signals.append(detail.signal)
+            seen.add(detail.signal)
 
     return signals
 

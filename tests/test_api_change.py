@@ -1,4 +1,4 @@
-from pr_risk.api_change import analyze_api_changes
+from pr_risk.api_change import ApiSignalDetail, analyze_api_change_details, analyze_api_changes
 
 
 def test_analyze_api_changes_detects_class_declaration():
@@ -156,4 +156,26 @@ diff --git a/include/third.hxx b/include/third.hxx
         "API-like header change detected in include/first.hpp",
         "API-like header change detected in include/second.h",
         "API-like header change detected in include/third.hxx",
+    ]
+
+
+def test_analyze_api_change_details_tracks_file_lines_and_declaration_kinds():
+    patch = """diff --git a/include/widget.hpp b/include/widget.hpp
+--- a/include/widget.hpp
++++ b/include/widget.hpp
+@@ -10,0 +11,3 @@
++class Widget;
++// comment ignored
++int compute(int x);
+@@ -40,0 +44 @@
++auto build() -> int;
+"""
+
+    assert analyze_api_change_details(patch) == [
+        ApiSignalDetail(
+            signal="API-like header change detected in include/widget.hpp",
+            file_path="include/widget.hpp",
+            lines=(11, 13, 44),
+            declaration_kinds=("class", "function"),
+        )
     ]
