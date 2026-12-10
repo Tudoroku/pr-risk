@@ -11,10 +11,13 @@ from pr_risk.llm_provider import (
     DEFAULT_MAX_OUTPUT_TOKENS,
     DEFAULT_TIMEOUT_SECONDS,
     LLMConfigurationError,
+    LLMProviderError,
     LLMResponseError,
+    LLMTimeoutError,
     ProviderConfig,
     ProviderRequest,
     SummaryProvider,
+    create_provider,
     validate_max_input_chars,
     validate_max_output_tokens,
     validate_timeout,
@@ -122,6 +125,34 @@ class LLMSummary:
             "suggested_tests": [claim.to_dict() for claim in self.suggested_tests],
             "referenced_evidence_ids": list(self.referenced_evidence_ids),
         }
+
+
+@dataclass(frozen=True)
+class ExplanationResult:
+    """Outcome of an opt-in advisory AI explanation request."""
+
+    status: str
+    advisory: bool = True
+    summary: LLMSummary | None = None
+    provider: str | None = None
+    model: str | None = None
+    error_type: str | None = None
+    error: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        if self.status == "ok" and self.summary is not None:
+            return {"status": "ok", **self.summary.to_dict()}
+        payload: dict[str, Any] = {
+            "status": "unavailable",
+            "advisory": True,
+            "error_type": self.error_type or "error",
+            "error": self.error or "Advisory AI summary unavailable.",
+        }
+        if self.provider is not None:
+            payload["provider"] = self.provider
+        if self.model is not None:
+            payload["model"] = self.model
+        return payload
 
 
 def build_summary_input(
@@ -400,6 +431,94 @@ def generate_evidence_summary(
         model=response.model,
         strict_evidence_ids=strict_evidence_ids,
     )
+
+
+def generate_advisory_explanation(
+    *,
+    risk_result: RiskResult,
+    recommendation: str,
+    changed_files: list[str],
+    diff_stats: DiffStats,
+    execution_result: ExecutionResult | None = None,
+    provider: SummaryProvider | None = None,
+    config: ProviderConfig | None = None,
+    strict_evidence_ids: bool = True,
+) -> ExplanationResult:
+    """Generate a non-authoritative AI explanation, degrading gracefully on any error."""
+    resolved_provider_name: str | None = (
+        provider.name if provider is not None else (config.provider if config is not None else None)
+    )
+    resolved_model_name: str | None = (
+        provider.model if provider is not None else (config.model if config is not None else None)
+    )
+    try:
+        active_provider = provider
+        if active_provider is None:
+            resolved_config = config if config is not None else ProviderConfig.from_env()
+            resolved_provider_name = resolved_config.provider
+            resolved_model_name = resolved_config.model
+            active_provider = create_provider(resolved_config)
+
+        summary = generate_evidence_summary(
+            risk_result=risk_result,
+            recommendation=recommendation,
+            changed_files=changed_files,
+            diff_stats=diff_stats,
+            provider=active_provider,
+            execution_result=execution_result,
+            strict_evidence_ids=strict_evidence_ids,
+        )
+        return ExplanationResult(
+            status="ok",
+            summary=summary,
+            provider=summary.provider,
+            model=summary.model,
+        )
+    except LLMConfigurationError as exc:
+        return ExplanationResult(
+            status="unavailable",
+            provider=resolved_provider_name,
+            model=resolved_model_name,
+            error_type="configuration",
+            error=_sanitize_error_message(str(exc)),
+        )
+    except LLMTimeoutError as exc:
+        return ExplanationResult(
+            status="unavailable",
+            provider=resolved_provider_name,
+            model=resolved_model_name,
+            error_type="timeout",
+            error=_sanitize_error_message(str(exc)),
+        )
+    except LLMProviderError as exc:
+        return ExplanationResult(
+            status="unavailable",
+            provider=resolved_provider_name,
+            model=resolved_model_name,
+            error_type="provider",
+            error=_sanitize_error_message(str(exc)),
+        )
+    except LLMResponseError as exc:
+        return ExplanationResult(
+            status="unavailable",
+            provider=resolved_provider_name,
+            model=resolved_model_name,
+            error_type="response",
+            error=_sanitize_error_message(str(exc)),
+        )
+    except Exception as exc:
+        return ExplanationResult(
+            status="unavailable",
+            provider=resolved_provider_name,
+            model=resolved_model_name,
+            error_type="unexpected",
+            error=f"Unexpected explanation failure ({type(exc).__name__})",
+        )
+
+
+def _sanitize_error_message(message: str) -> str:
+    cleaned = _sanitize_untrusted_text(message, MAX_FIELD_CHARS)
+    return cleaned or "Advisory AI summary unavailable."
 
 
 def _select_prioritized_evidence(
