@@ -16,6 +16,7 @@ from pr_risk.llm_provider import (
     ProviderRequest,
     ProviderResponse,
 )
+from pr_risk import llm_summary
 from pr_risk.llm_summary import (
     CitedClaim,
     LLMSummary,
@@ -310,14 +311,31 @@ def test_parse_and_validate_summary_handles_code_fences_and_rejects_bad_schemas(
                 model="stub-1",
             )
 
+
+def test_parse_and_validate_summary_converts_json_recursion_error(monkeypatch):
+    def _raise_recursion_error(_raw: str):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(llm_summary.json, "loads", _raise_recursion_error)
+
     with pytest.raises(LLMResponseError, match="valid JSON") as exc_info:
+        parse_and_validate_summary(
+            "{}",
+            valid_evidence_ids=set(),
+            provider="stub",
+            model="stub-1",
+        )
+    assert isinstance(exc_info.value.__cause__, RecursionError)
+
+
+def test_parse_and_validate_summary_rejects_deeply_nested_json_array_payload():
+    with pytest.raises(LLMResponseError):
         parse_and_validate_summary(
             "[" * 5000 + "]" * 5000,
             valid_evidence_ids=set(),
             provider="stub",
             model="stub-1",
         )
-    assert isinstance(exc_info.value.__cause__, RecursionError)
 
 
 def test_generate_evidence_summary_inherits_provider_config_budgets():

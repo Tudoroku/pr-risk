@@ -342,7 +342,27 @@ def test_openai_provider_interrupts_blocking_async_stream_at_deadline():
     assert elapsed < 1.0
 
 
-def test_openai_provider_converts_deeply_nested_json_recursion_error():
+def test_openai_provider_converts_json_recursion_error(monkeypatch):
+    def _raise_recursion_error(_raw: str):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(llm_provider.json, "loads", _raise_recursion_error)
+
+    class SimpleJsonClient:
+        def post(self, *args, **kwargs):
+            return Mock(status_code=200, headers={}, content=b'{"choices":[]}')
+
+    provider = OpenAICompatibleProvider(
+        ProviderConfig(api_key="sk-test-key-000000000000"),
+        http_client=SimpleJsonClient(),
+    )
+
+    with pytest.raises(LLMResponseError, match="invalid JSON") as exc_info:
+        provider.complete(ProviderRequest("sys", "usr"))
+    assert isinstance(exc_info.value.__cause__, RecursionError)
+
+
+def test_openai_provider_rejects_deeply_nested_json_array_payload():
     nested_body = b"[" * 5000 + b"]" * 5000
 
     class NestedJsonClient:
@@ -354,6 +374,5 @@ def test_openai_provider_converts_deeply_nested_json_recursion_error():
         http_client=NestedJsonClient(),
     )
 
-    with pytest.raises(LLMResponseError, match="invalid JSON") as exc_info:
+    with pytest.raises(LLMResponseError):
         provider.complete(ProviderRequest("sys", "usr"))
-    assert isinstance(exc_info.value.__cause__, RecursionError)
