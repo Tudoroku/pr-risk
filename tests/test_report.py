@@ -1,6 +1,7 @@
 from pr_risk.config import ConfigSource
 from pr_risk.diff_stats import DiffStats
 from pr_risk.git_diff import DiffMetadata
+from pr_risk.llm_summary import CitedClaim, ExplanationResult, LLMSummary
 from pr_risk.report import print_report
 from pr_risk.risk import EvidenceItem, RiskResult
 from pr_risk.runner import CommandResult, ExecutionResult
@@ -375,6 +376,66 @@ def test_print_report_outputs_structured_evidence_and_uncapped_score(capsys):
     assert "- [API-001] (+25, deterministic) Header/API files changed (include/widget.hpp) [include/widget.hpp]" in output
     assert "- [API-002] (observation, heuristic) API-like header change detected in include/widget.hpp (function) [include/old_widget.hpp -> include/widget.hpp (old:42, new:58)]" in output
     assert "- [API-003] (+15, heuristic) API-like header changes detected (include/widget.hpp) (refs: API-002)" in output
+    assert "AI Evidence Summary (Advisory):" not in output
+
+
+def test_print_report_outputs_advisory_explanation_on_success(capsys):
+    risk = RiskResult(score=40, level="MEDIUM", reasons=["Header/API files changed"])
+    explanation = ExplanationResult(
+        status="ok",
+        provider="openai",
+        model="gpt-4o-mini",
+        summary=LLMSummary(
+            executive_summary="Header update affects public interface declarations.",
+            reviewer_focus_areas=(
+                CitedClaim(text="Verify signature compatibility in include/widget.hpp.", evidence_ids=("API-001",)),
+            ),
+            potential_regression_hypotheses=(
+                CitedClaim(text="Downstream callers may fail to compile.", evidence_ids=("API-001", "API-002")),
+            ),
+            suggested_tests=(
+                CitedClaim(text="Add compile-time API contract test.", evidence_ids=("API-001",)),
+            ),
+            referenced_evidence_ids=("API-001", "API-002"),
+            provider="openai",
+            model="gpt-4o-mini",
+        ),
+    )
+
+    print_report(["include/widget.hpp"], risk, explanation=explanation)
+
+    output = capsys.readouterr().out
+    assert "AI Evidence Summary (Advisory):" in output
+    assert "Advisory AI interpretation only" in output
+    assert "Provider: openai (gpt-4o-mini)" in output
+    assert "Executive Summary:" in output
+    assert "- Header update affects public interface declarations." in output
+    assert "Reviewer Focus Areas:" in output
+    assert "- Verify signature compatibility in include/widget.hpp. [API-001]" in output
+    assert "Potential Regression Scenarios (Hypotheses):" in output
+    assert "- [Hypothesis] Downstream callers may fail to compile. [API-001, API-002]" in output
+    assert "Suggested Additional Tests:" in output
+    assert "- Add compile-time API contract test. [API-001]" in output
+    assert "Referenced Evidence IDs: API-001, API-002" in output
+
+
+def test_print_report_outputs_advisory_explanation_unavailable_notice(capsys):
+    risk = RiskResult(score=25, level="LOW", reasons=["Header/API files changed"])
+    explanation = ExplanationResult(
+        status="unavailable",
+        provider="openai",
+        model="gpt-4o-mini",
+        error_type="timeout",
+        error="LLM provider request exceeded total deadline of 5s",
+    )
+
+    print_report(["include/widget.hpp"], risk, explanation=explanation)
+
+    output = capsys.readouterr().out
+    assert "AI Evidence Summary (Advisory):" in output
+    assert "- Status: unavailable (timeout)" in output
+    assert "- Provider: openai (gpt-4o-mini)" in output
+    assert "- Notice: LLM provider request exceeded total deadline of 5s" in output
 
 
 def _command_result(

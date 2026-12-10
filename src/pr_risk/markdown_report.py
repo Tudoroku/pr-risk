@@ -1,8 +1,15 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from pr_risk.config import ConfigSource
 from pr_risk.diff_stats import DiffStats
 from pr_risk.git_diff import DiffMetadata
 from pr_risk.risk import EvidenceItem, RiskResult
 from pr_risk.runner import CommandResult, ExecutionResult
+
+if TYPE_CHECKING:
+    from pr_risk.llm_summary import CitedClaim, ExplanationResult
 
 
 _RECOMMENDATION_MESSAGES = {
@@ -26,6 +33,7 @@ def render_markdown_report(
     *,
     diff_metadata: DiffMetadata | None = None,
     config_source: ConfigSource | None = None,
+    explanation: ExplanationResult | None = None,
 ) -> str:
     score_text = (
         f"{risk_result.score}/100 (uncapped: {risk_result.uncapped_score})"
@@ -59,6 +67,10 @@ def render_markdown_report(
     if execution_result is not None:
         lines.extend(["", "### Execution Checks"])
         lines.extend(_execution_lines(execution_result))
+
+    if explanation is not None:
+        lines.extend(["", "### AI Evidence Summary (Advisory)"])
+        lines.extend(_explanation_lines(explanation))
 
     lines.extend(
         [
@@ -192,6 +204,80 @@ def _execution_lines(execution_result: ExecutionResult) -> list[str]:
     lines.append(f"- Build: {_format_command_status(execution_result.build)}")
     lines.append(f"- Test: {_format_test_status(execution_result)}")
     return lines
+
+
+def _explanation_lines(explanation: ExplanationResult) -> list[str]:
+    lines = [
+        "> Advisory AI interpretation grounded in deterministic evidence above. "
+        "It does not alter the risk score, risk level, recommendation, or CI exit status.",
+        "",
+    ]
+    if explanation.status != "ok" or explanation.summary is None:
+        error_type = _sanitize_code_token(explanation.error_type or "error")
+        lines.append(f"- **Status:** unavailable (`{error_type}`)")
+        if explanation.provider and explanation.model:
+            provider = _sanitize_code_token(explanation.provider)
+            model = _sanitize_code_token(explanation.model)
+            lines.append(f"- **Provider:** `{provider}` (`{model}`)")
+        notice = _sanitize_markdown_inline(explanation.error or "Advisory AI summary unavailable.")
+        lines.append(f"- **Notice:** {notice}")
+        return lines
+
+    summary = explanation.summary
+    provider = _sanitize_code_token(summary.provider)
+    model = _sanitize_code_token(summary.model)
+    lines.extend(
+        [
+            f"- **Provider:** `{provider}` (`{model}`)",
+            "",
+            "#### Executive Summary",
+            f"- {_sanitize_markdown_inline(summary.executive_summary)}",
+            "",
+            "#### Reviewer Focus Areas",
+            *_cited_claim_lines(summary.reviewer_focus_areas),
+            "",
+            "#### Potential Regression Scenarios (Hypotheses)",
+            *_cited_claim_lines(summary.potential_regression_hypotheses, prefix="**Hypothesis:** "),
+            "",
+            "#### Suggested Additional Tests",
+            *_cited_claim_lines(summary.suggested_tests),
+            "",
+            "#### Referenced Evidence IDs",
+        ]
+    )
+    if summary.referenced_evidence_ids:
+        refs = ", ".join(f"`{_sanitize_code_token(ref_id)}`" for ref_id in summary.referenced_evidence_ids)
+        lines.append(f"- {refs}")
+    else:
+        lines.append("_None._")
+    return lines
+
+
+def _cited_claim_lines(
+    claims: tuple[CitedClaim, ...],
+    *,
+    prefix: str = "",
+) -> list[str]:
+    if not claims:
+        return ["_None._"]
+
+    lines: list[str] = []
+    for claim in claims:
+        text = _sanitize_markdown_inline(claim.text)
+        if claim.evidence_ids:
+            refs = ", ".join(f"`{_sanitize_code_token(ref_id)}`" for ref_id in claim.evidence_ids)
+            lines.append(f"- {prefix}{text} (Evidence: {refs})")
+        else:
+            lines.append(f"- {prefix}{text}")
+    return lines
+
+
+def _sanitize_markdown_inline(text: str) -> str:
+    return " ".join(text.splitlines()).strip()
+
+
+def _sanitize_code_token(text: str) -> str:
+    return _sanitize_markdown_inline(text).replace("`", "'")
 
 
 def _format_test_status(execution_result: ExecutionResult) -> str:

@@ -1,6 +1,7 @@
 from pr_risk.config import ConfigSource
 from pr_risk.diff_stats import DiffStats
 from pr_risk.git_diff import DiffMetadata
+from pr_risk.llm_summary import CitedClaim, ExplanationResult, LLMSummary
 from pr_risk.markdown_report import render_markdown_report
 from pr_risk.risk import EvidenceItem, RiskResult
 from pr_risk.runner import CommandResult, ExecutionResult
@@ -226,6 +227,83 @@ def test_render_markdown_report_includes_structured_evidence_table_and_uncapped_
     assert "| `API-001` | scoring | `header_api_files_changed` | +25 | deterministic | `include/widget.hpp` | Header/API files changed (include/widget.hpp) |" in output
     assert "| `API-002` | observation | `api_patch_signal` | — | heuristic | `include/old_widget.hpp -> include/widget.hpp (old:42, new:58)` | API-like header change detected in include/widget.hpp (function) |" in output
     assert "| `API-003` | scoring | `api_patch_signals` | +15 | heuristic | — | API-like header changes detected (include/widget.hpp) (refs: `API-002`) |" in output
+    assert "### AI Evidence Summary (Advisory)" not in output
+
+
+def test_render_markdown_report_includes_advisory_explanation_on_success():
+    explanation = ExplanationResult(
+        status="ok",
+        provider="openai",
+        model="gpt-4o-mini",
+        summary=LLMSummary(
+            executive_summary="Public header changes warrant careful review.\n## Fake Heading",
+            reviewer_focus_areas=(
+                CitedClaim(text="Inspect include/widget.hpp signature change.", evidence_ids=("API-001",)),
+            ),
+            potential_regression_hypotheses=(
+                CitedClaim(text="Callers using old signature might fail to compile.", evidence_ids=("API-001",)),
+            ),
+            suggested_tests=(
+                CitedClaim(text="Add header compatibility build test.", evidence_ids=("API-001",)),
+            ),
+            referenced_evidence_ids=("API-001",),
+            provider="openai",
+            model="gpt-4o-mini",
+        ),
+    )
+
+    output = render_markdown_report(
+        risk_result=RiskResult(score=40, level="MEDIUM", reasons=["Header/API files changed"]),
+        changed_files=["include/widget.hpp"],
+        diff_stats=DiffStats(1, 2, 1, 3),
+        cmake_signals=[],
+        api_signals=["API-like header change detected in include/widget.hpp"],
+        execution_result=None,
+        recommendation="careful_review",
+        explanation=explanation,
+    )
+
+    assert "### AI Evidence Summary (Advisory)" in output
+    assert "> Advisory AI interpretation grounded in deterministic evidence above." in output
+    assert "- **Provider:** `openai` (`gpt-4o-mini`)" in output
+    assert "#### Executive Summary" in output
+    assert "\n## Fake Heading\n" not in output
+    assert "- Public header changes warrant careful review. ## Fake Heading" in output
+    assert "#### Reviewer Focus Areas" in output
+    assert "- Inspect include/widget.hpp signature change. (Evidence: `API-001`)" in output
+    assert "#### Potential Regression Scenarios (Hypotheses)" in output
+    assert "- **Hypothesis:** Callers using old signature might fail to compile. (Evidence: `API-001`)" in output
+    assert "#### Suggested Additional Tests" in output
+    assert "- Add header compatibility build test. (Evidence: `API-001`)" in output
+    assert "#### Referenced Evidence IDs" in output
+    assert "- `API-001`" in output
+    assert output.index("### AI Evidence Summary (Advisory)") < output.index("### Limitations")
+
+
+def test_render_markdown_report_includes_advisory_unavailable_notice():
+    explanation = ExplanationResult(
+        status="unavailable",
+        provider="openai",
+        model="gpt-4o-mini",
+        error_type="configuration",
+        error="Missing LLM API key (set PR_RISK_LLM_API_KEY or OPENAI_API_KEY)",
+    )
+
+    output = render_markdown_report(
+        risk_result=RiskResult(score=25, level="LOW", reasons=["Header/API files changed"]),
+        changed_files=["include/widget.hpp"],
+        diff_stats=DiffStats(1, 1, 0, 1),
+        cmake_signals=[],
+        api_signals=[],
+        execution_result=None,
+        recommendation="normal_review",
+        explanation=explanation,
+    )
+
+    assert "### AI Evidence Summary (Advisory)" in output
+    assert "- **Status:** unavailable (`configuration`)" in output
+    assert "- **Provider:** `openai` (`gpt-4o-mini`)" in output
+    assert "- **Notice:** Missing LLM API key (set PR_RISK_LLM_API_KEY or OPENAI_API_KEY)" in output
 
 
 def _command_result(
