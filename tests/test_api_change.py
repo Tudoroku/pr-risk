@@ -1,4 +1,4 @@
-from pr_risk.api_change import analyze_api_changes
+from pr_risk.api_change import ApiSignalDetail, analyze_api_change_details, analyze_api_changes
 
 
 def test_analyze_api_changes_detects_class_declaration():
@@ -156,4 +156,29 @@ diff --git a/include/third.hxx b/include/third.hxx
         "API-like header change detected in include/first.hpp",
         "API-like header change detected in include/second.h",
         "API-like header change detected in include/third.hxx",
+    ]
+
+
+def test_analyze_api_change_details_separates_old_new_lines_and_preserves_renames():
+    patch = """diff --git a/include/old_net.hpp b/include/network.hpp
+similarity index 80%
+rename from include/old_net.hpp
+rename to include/network.hpp
+--- a/include/old_net.hpp
++++ b/include/network.hpp
+@@ -42,1 +58,2 @@
+-void connect(int port);
++bool connect(int port);
++class Socket;
+"""
+
+    assert analyze_api_change_details(patch) == [
+        ApiSignalDetail(
+            signal="API-like header change detected in include/network.hpp",
+            file_path="include/network.hpp",
+            old_lines=(42,),
+            new_lines=(58, 59),
+            declaration_kinds=("function", "class"),
+            old_file_path="include/old_net.hpp",
+        )
     ]

@@ -1,7 +1,19 @@
+from dataclasses import FrozenInstanceError
+
 import pytest
 
+from pr_risk.api_change import ApiSignalDetail
+from pr_risk.cmake_analysis import CMakeSignalDetail
 from pr_risk.diff_stats import DiffStats
-from pr_risk.risk import RiskLimits, RiskPolicy, RiskResult, RiskThresholds, RiskWeights, calculate_risk
+from pr_risk.risk import (
+    EvidenceItem,
+    RiskLimits,
+    RiskPolicy,
+    RiskResult,
+    RiskThresholds,
+    RiskWeights,
+    calculate_risk,
+)
 from pr_risk.runner import CommandResult, ExecutionResult
 
 
@@ -38,10 +50,12 @@ def test_policy_execution_weights_apply_per_outcome(files, command, timed_out, p
 
     result = calculate_risk(files, execution_result=execution_result, policy=policy)
 
-    assert result == RiskResult(
-        penalty, "HIGH" if penalty >= 30 else "MEDIUM",
+    assert (result.score, result.level, result.reasons) == (
+        penalty,
+        "HIGH" if penalty >= 30 else "MEDIUM",
         [reason] if files else ["No changed files", reason],
     )
+    assert sum(item.points for item in result.evidence) == penalty
 
 
 def test_no_changed_files_has_no_tests_risk():
@@ -875,12 +889,18 @@ def test_policy_applies_file_weights_and_source_cap_without_removing_reasons():
         policy=policy,
     )
 
-    assert result == RiskResult(43, "MEDIUM", [
-        "Build system files changed",
-        "Header/API files changed",
-        "Source implementation files changed",
-        "No test files changed",
-    ])
+    assert (result.score, result.level, result.reasons) == (
+        43,
+        "MEDIUM",
+        [
+            "Build system files changed",
+            "Header/API files changed",
+            "Source implementation files changed",
+            "No test files changed",
+        ],
+    )
+    assert sum(item.points for item in result.evidence) == 43
+    assert any(item.rule == "missing_tests" and item.points == 0 for item in result.evidence)
 
 
 @pytest.mark.parametrize("score, level", [(29, "LOW"), (30, "MEDIUM"), (59, "MEDIUM"), (60, "HIGH")])
@@ -890,9 +910,9 @@ def test_policy_threshold_boundaries(score, level):
         thresholds=RiskThresholds(medium=30, high=60),
     )
 
-    assert calculate_risk(["settings.ini"], policy=policy) == RiskResult(
-        score, level, ["No test files changed"],
-    )
+    result = calculate_risk(["settings.ini"], policy=policy)
+    assert (result.score, result.level, result.reasons) == (score, level, ["No test files changed"])
+    assert sum(item.points for item in result.evidence) == score
 
 
 @pytest.mark.parametrize("files, score, level, reasons", [
@@ -906,8 +926,125 @@ def test_policy_preserves_empty_diff_docs_only_and_score_cap(files, score, level
         thresholds=RiskThresholds(medium=40, high=80),
     )
 
-    assert calculate_risk(
+    result = calculate_risk(
         files,
         execution_result=ExecutionResultStub(build=CommandResultStub(exit_code=1)),
         policy=policy,
-    ) == RiskResult(score, level, reasons)
+    )
+    assert (result.score, result.level, result.reasons) == (score, level, reasons)
+    assert min(sum(item.points for item in result.evidence), 100) == score
+
+
+def test_evidence_items_separate_scoring_from_observations_and_expose_uncapped_score():
+    cmake_details = [
+        CMakeSignalDetail(
+            signal="Link dependencies changed",
+            command="target_link_libraries",
+            file_path="CMakeLists.txt",
+            old_lines=(10,),
+            new_lines=(12, 18),
+        ),
+        CMakeSignalDetail(
+            signal="Package dependency changed",
+            command="find_package",
+            file_path="cmake/deps.cmake",
+            new_lines=(4,),
+        ),
+    ]
+    api_details = [
+        ApiSignalDetail(
+            signal="API-like header change detected in include/network.hpp",
+            file_path="include/network.hpp",
+            old_lines=(42,),
+            new_lines=(58,),
+            declaration_kinds=("function",),
+            old_file_path="include/old_net.hpp",
+        ),
+        ApiSignalDetail(
+            signal="API-like header change detected in include/auth.hpp",
+            file_path="include/auth.hpp",
+            new_lines=(9,),
+            declaration_kinds=("struct",),
+        ),
+    ]
+    kwargs = dict(
+        changed_files=["CMakeLists.txt", "include/network.hpp", "include/auth.hpp", "src/widget.cpp"],
+        diff_stats=DiffStats(files_changed=12, lines_added=200, lines_deleted=150, total_churn=350),
+        cmake_signals=["Link dependencies changed", "Package dependency changed"],
+        api_signals=[d.signal for d in api_details],
+        execution_result=ExecutionResultStub(build=CommandResultStub(exit_code=1)),
+        cmake_signal_details=cmake_details,
+        api_signal_details=api_details,
+    )
+
+    first = calculate_risk(**kwargs)
+    second = calculate_risk(**kwargs)
+
+    assert first == second
+    assert first.score == 100
+    # Uncapped: cmake(25) + header(25) + src(5) + dir_src(10) + dir_inc(10) + missing_tests(25)
+    #           + cmake_patch(15) + sensitive_cmake(20) + api_patch(15) + large_diff(20) + many_files(15) + build_fail(30) = 215
+    assert first.uncapped_score == 215
+    assert sum(item.points for item in first.evidence) == 215
+    assert sum(item.points for item in first.evidence if item.kind == "scoring") == 215
+    assert all(item.points == 0 for item in first.evidence if item.kind == "observation")
+
+    by_id = {item.id: item for item in first.evidence}
+    assert by_id["CMAKE-001"].kind == "scoring"
+    assert by_id["CMAKE-001"].rule == "cmake_files_changed"
+    assert by_id["CMAKE-001"].file == "CMakeLists.txt"
+    assert by_id["CMAKE-001"].points == 25
+    assert by_id["CMAKE-001"].confidence == "deterministic"
+
+    # CMake observations carry old/new line references and 0 points; scoring items reference them
+    assert by_id["CMAKE-002"].kind == "observation"
+    assert by_id["CMAKE-002"].file == "CMakeLists.txt"
+    assert by_id["CMAKE-002"].old_lines == (10,)
+    assert by_id["CMAKE-002"].new_lines == (12, 18)
+    assert by_id["CMAKE-002"].points == 0
+
+    assert by_id["CMAKE-003"].kind == "observation"
+    assert by_id["CMAKE-003"].file == "cmake/deps.cmake"
+    assert by_id["CMAKE-003"].new_lines == (4,)
+    assert by_id["CMAKE-003"].points == 0
+
+    assert by_id["CMAKE-004"].kind == "scoring"
+    assert by_id["CMAKE-004"].rule == "cmake_patch_signals"
+    assert by_id["CMAKE-004"].file is None
+    assert by_id["CMAKE-004"].points == 15
+    assert by_id["CMAKE-004"].related_ids == ("CMAKE-002", "CMAKE-003")
+
+    assert by_id["CMAKE-005"].kind == "scoring"
+    assert by_id["CMAKE-005"].rule == "sensitive_cmake_patch_signals"
+    assert by_id["CMAKE-005"].file is None
+    assert by_id["CMAKE-005"].points == 20
+    assert by_id["CMAKE-005"].related_ids == ("CMAKE-002", "CMAKE-003")
+
+    # API observations treat both headers symmetrically (0 points each); category rule carries +15
+    assert by_id["API-002"].kind == "observation"
+    assert by_id["API-002"].file == "include/network.hpp"
+    assert by_id["API-002"].old_file == "include/old_net.hpp"
+    assert by_id["API-002"].old_lines == (42,)
+    assert by_id["API-002"].new_lines == (58,)
+    assert by_id["API-002"].points == 0
+
+    assert by_id["API-003"].kind == "observation"
+    assert by_id["API-003"].file == "include/auth.hpp"
+    assert by_id["API-003"].old_file is None
+    assert by_id["API-003"].old_lines == ()
+    assert by_id["API-003"].new_lines == (9,)
+    assert by_id["API-003"].points == 0
+
+    assert by_id["API-004"].kind == "scoring"
+    assert by_id["API-004"].rule == "api_patch_signals"
+    assert by_id["API-004"].file is None
+    assert by_id["API-004"].points == 15
+    assert by_id["API-004"].related_ids == ("API-002", "API-003")
+
+    assert by_id["EXEC-001"].kind == "scoring"
+    assert by_id["EXEC-001"].rule == "build_failed"
+    assert by_id["EXEC-001"].points == 30
+    assert by_id["EXEC-001"].confidence == "execution"
+
+    with pytest.raises(FrozenInstanceError):
+        first.evidence[0].points = 0  # type: ignore[misc]

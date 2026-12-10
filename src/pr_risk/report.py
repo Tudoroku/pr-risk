@@ -6,7 +6,7 @@ from pr_risk.config import ConfigSource
 from pr_risk.diff_stats import DiffStats
 from pr_risk.git_diff import DiffMetadata
 from pr_risk.recommendation import recommend_review
-from pr_risk.risk import RiskResult
+from pr_risk.risk import EvidenceItem, RiskResult
 from pr_risk.runner import CommandResult, ExecutionResult
 
 _RECOMMENDATION_MESSAGES = {
@@ -38,12 +38,17 @@ def print_report(
     console.print(_changed_files_table(changed_files))
     if diff_stats is not None:
         console.print(_diff_stats_table(diff_stats))
-    console.print(f"Risk score: {risk.score}/100")
+    if risk.uncapped_score is not None and risk.uncapped_score > risk.score:
+        console.print(f"Risk score: {risk.score}/100 (uncapped: {risk.uncapped_score})")
+    else:
+        console.print(f"Risk score: {risk.score}/100")
     console.print(f"Risk level: {risk.level}")
     _print_recommendation(console, risk, execution_result)
     console.print("Reasons:")
     for reason in risk.reasons:
         console.print(f"- {reason}")
+    if risk.evidence:
+        _print_evidence(console, risk.evidence)
     _print_patch_signals(console, cmake_signals or [], api_signals or [])
     if execution_result is not None:
         _print_execution_checks(console, execution_result)
@@ -78,6 +83,41 @@ def _format_config_source(config_source: ConfigSource) -> str:
     if not details:
         return config_source.kind
     return f"{config_source.kind} ({', '.join(details)})"
+
+
+def _print_evidence(console: Console, evidence: list[EvidenceItem]) -> None:
+    console.print("Evidence:")
+    for item in evidence:
+        location = _format_evidence_location(item)
+        suffix = f" [{location}]" if location else ""
+        if item.kind == "observation":
+            badge = f"observation, {item.confidence}"
+        else:
+            badge = f"+{item.points}, {item.confidence}"
+        related = f" (refs: {', '.join(item.related_ids)})" if item.related_ids else ""
+        console.print(
+            f"- [{item.id}] ({badge}) {item.observation}{suffix}{related}",
+            markup=False,
+            soft_wrap=True,
+        )
+
+
+def _format_evidence_location(item: EvidenceItem) -> str:
+    if not item.file and not item.old_file:
+        return ""
+    if item.old_file and item.file and item.old_file != item.file:
+        path_text = f"{item.old_file} -> {item.file}"
+    else:
+        path_text = item.file or item.old_file or ""
+
+    line_parts = []
+    if item.old_lines:
+        line_parts.append(f"old:{','.join(str(line) for line in item.old_lines)}")
+    if item.new_lines:
+        line_parts.append(f"new:{','.join(str(line) for line in item.new_lines)}")
+    if line_parts:
+        return f"{path_text} ({', '.join(line_parts)})"
+    return path_text
 
 
 def _print_recommendation(

@@ -1,4 +1,4 @@
-from pr_risk.cmake_analysis import analyze_cmake_changes
+from pr_risk.cmake_analysis import CMakeSignalDetail, analyze_cmake_change_details, analyze_cmake_changes
 
 
 def _patch(file_path: str, changed_lines: list[str]) -> str:
@@ -89,3 +89,42 @@ def test_analyze_cmake_changes_detects_nested_cmakelists():
     patch = _patch("sub/module/CMakeLists.txt", ["+target_link_libraries(mod PRIVATE core)"])
 
     assert analyze_cmake_changes(patch) == ["Link dependencies changed"]
+
+
+def test_analyze_cmake_change_details_tracks_old_new_lines_and_renames():
+    patch = """diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -10,1 +11,2 @@
+-target_link_libraries(app PRIVATE legacy)
++target_link_libraries(app PRIVATE core)
++target_link_libraries(app PRIVATE Threads::Threads)
+diff --git a/cmake/old_deps.cmake b/cmake/deps.cmake
+similarity index 80%
+rename from cmake/old_deps.cmake
+rename to cmake/deps.cmake
+--- a/cmake/old_deps.cmake
++++ b/cmake/deps.cmake
+@@ -3,1 +4,1 @@
+-find_package(OldDep REQUIRED)
++find_package(Boost REQUIRED)
+"""
+
+    assert analyze_cmake_change_details(patch) == [
+        CMakeSignalDetail(
+            signal="Link dependencies changed",
+            command="target_link_libraries",
+            file_path="CMakeLists.txt",
+            old_lines=(10,),
+            new_lines=(11, 12),
+            old_file_path=None,
+        ),
+        CMakeSignalDetail(
+            signal="Package dependency changed",
+            command="find_package",
+            file_path="cmake/deps.cmake",
+            old_lines=(3,),
+            new_lines=(4,),
+            old_file_path="cmake/old_deps.cmake",
+        ),
+    ]

@@ -1,7 +1,7 @@
 from pr_risk.config import ConfigSource
 from pr_risk.diff_stats import DiffStats
 from pr_risk.git_diff import DiffMetadata
-from pr_risk.risk import RiskResult
+from pr_risk.risk import EvidenceItem, RiskResult
 from pr_risk.runner import CommandResult, ExecutionResult
 
 
@@ -27,10 +27,15 @@ def render_markdown_report(
     diff_metadata: DiffMetadata | None = None,
     config_source: ConfigSource | None = None,
 ) -> str:
+    score_text = (
+        f"{risk_result.score}/100 (uncapped: {risk_result.uncapped_score})"
+        if risk_result.uncapped_score is not None and risk_result.uncapped_score > risk_result.score
+        else f"{risk_result.score}/100"
+    )
     lines = [
         "## PR Risk Report",
         "",
-        f"**Risk:** {risk_result.level} - {risk_result.score}/100",
+        f"**Risk:** {risk_result.level} - {score_text}",
         f"**Recommendation:** {_format_recommendation(recommendation)}",
     ]
 
@@ -41,6 +46,9 @@ def render_markdown_report(
     lines.extend(["", "### Reasons"])
 
     lines.extend(_bullet_list(risk_result.reasons, "_None._"))
+    if risk_result.evidence:
+        lines.extend(["", "### Evidence"])
+        lines.extend(_evidence_lines(risk_result.evidence))
     lines.extend(["", "### Changed Files"])
     lines.extend(_bullet_list(changed_files, "_No changed files._"))
     lines.extend(["", "### Diff Stats"])
@@ -99,6 +107,47 @@ def _format_config_source(config_source: ConfigSource) -> str:
     if details:
         parts.append(f"({', '.join(details)})")
     return " ".join(parts)
+
+
+def _evidence_lines(evidence: list[EvidenceItem]) -> list[str]:
+    lines = [
+        "| ID | Kind | Rule | Points | Confidence | Location | Observation |",
+        "| --- | --- | --- | ---: | --- | --- | --- |",
+    ]
+    for item in evidence:
+        location = _format_evidence_location(item)
+        location_cell = f"`{_escape_table_cell(location)}`" if location else "—"
+        observation_cell = _escape_table_cell(item.observation)
+        if item.related_ids:
+            refs = ", ".join(f"`{ref_id}`" for ref_id in item.related_ids)
+            observation_cell = f"{observation_cell} (refs: {refs})"
+        points_cell = "—" if item.kind == "observation" else f"+{item.points}"
+        lines.append(
+            f"| `{item.id}` | {item.kind} | `{item.rule}` | {points_cell} | {item.confidence} | {location_cell} | {observation_cell} |"
+        )
+    return lines
+
+
+def _format_evidence_location(item: EvidenceItem) -> str:
+    if not item.file and not item.old_file:
+        return ""
+    if item.old_file and item.file and item.old_file != item.file:
+        path_text = f"{item.old_file} -> {item.file}"
+    else:
+        path_text = item.file or item.old_file or ""
+
+    line_parts = []
+    if item.old_lines:
+        line_parts.append(f"old:{','.join(str(line) for line in item.old_lines)}")
+    if item.new_lines:
+        line_parts.append(f"new:{','.join(str(line) for line in item.new_lines)}")
+    if line_parts:
+        return f"{path_text} ({', '.join(line_parts)})"
+    return path_text
+
+
+def _escape_table_cell(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ")
 
 
 def _format_recommendation(recommendation: str) -> str:

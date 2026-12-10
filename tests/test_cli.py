@@ -48,15 +48,38 @@ def test_analyze_calls_diff_risk_and_report(monkeypatch):
         calls.append(("parse_numstat", numstat_text))
         return stats
 
-    def fake_analyze_cmake_changes(patch_text):
+    def fake_analyze_cmake_change_details(patch_text):
         calls.append(("cmake", patch_text))
-        return ["Link dependencies changed"]
+        return [
+            cli.cmake_analysis.CMakeSignalDetail(
+                signal="Link dependencies changed",
+                command="target_link_libraries",
+                file_path="CMakeLists.txt",
+                new_lines=(2,),
+            )
+        ]
 
-    def fake_analyze_api_changes(patch_text):
+    def fake_analyze_api_change_details(patch_text):
         calls.append(("api", patch_text))
-        return ["API-like header change detected in include/widget.hpp"]
+        return [
+            cli.api_change.ApiSignalDetail(
+                signal="API-like header change detected in include/widget.hpp",
+                file_path="include/widget.hpp",
+                new_lines=(5,),
+            )
+        ]
 
-    def fake_calculate_risk(changed_files, diff_stats, cmake_signals, api_signals, *, execution_result, policy):
+    def fake_calculate_risk(
+        changed_files,
+        diff_stats,
+        cmake_signals,
+        api_signals,
+        *,
+        execution_result,
+        policy,
+        cmake_signal_details=None,
+        api_signal_details=None,
+    ):
         calls.append(("risk", changed_files, diff_stats, cmake_signals, api_signals, execution_result, policy))
         return risk_result
 
@@ -68,8 +91,8 @@ def test_analyze_calls_diff_risk_and_report(monkeypatch):
     monkeypatch.setattr(cli.git_diff, "get_diff_patch", fake_get_diff_patch)
     monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", lambda **kwargs: None)
     monkeypatch.setattr(cli.diff_stats, "parse_numstat", fake_parse_numstat)
-    monkeypatch.setattr(cli.cmake_analysis, "analyze_cmake_changes", fake_analyze_cmake_changes)
-    monkeypatch.setattr(cli.api_change, "analyze_api_changes", fake_analyze_api_changes)
+    monkeypatch.setattr(cli.cmake_analysis, "analyze_cmake_change_details", fake_analyze_cmake_change_details)
+    monkeypatch.setattr(cli.api_change, "analyze_api_change_details", fake_analyze_api_change_details)
     monkeypatch.setattr(cli.risk, "calculate_risk", fake_calculate_risk)
     monkeypatch.setattr(cli.report, "print_report", fake_print_report)
 
@@ -118,8 +141,8 @@ def test_analyze_format_text_calls_report(monkeypatch):
     monkeypatch.setattr(cli.git_diff, "get_diff_patch", lambda repo, base: "")
     monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", lambda **kwargs: None)
     monkeypatch.setattr(cli.diff_stats, "parse_numstat", lambda numstat_text: stats)
-    monkeypatch.setattr(cli.cmake_analysis, "analyze_cmake_changes", lambda patch_text: [])
-    monkeypatch.setattr(cli.api_change, "analyze_api_changes", lambda patch_text: [])
+    monkeypatch.setattr(cli.cmake_analysis, "analyze_cmake_change_details", lambda patch_text: [])
+    monkeypatch.setattr(cli.api_change, "analyze_api_change_details", lambda patch_text: [])
     monkeypatch.setattr(
         cli.risk,
         "calculate_risk",
@@ -184,12 +207,22 @@ def test_analyze_format_json_prints_valid_json(monkeypatch, capsys):
         lambda **kwargs: expected_metadata,
     )
     monkeypatch.setattr(cli.diff_stats, "parse_numstat", lambda numstat_text: stats)
-    monkeypatch.setattr(cli.cmake_analysis, "analyze_cmake_changes", lambda patch_text: ["Link dependencies changed"])
-    monkeypatch.setattr(cli.api_change, "analyze_api_changes", lambda patch_text: [])
+    monkeypatch.setattr(
+        cli.cmake_analysis,
+        "analyze_cmake_change_details",
+        lambda patch_text: [
+            cli.cmake_analysis.CMakeSignalDetail(
+                signal="Link dependencies changed",
+                command="target_link_libraries",
+                file_path="CMakeLists.txt",
+            )
+        ],
+    )
+    monkeypatch.setattr(cli.api_change, "analyze_api_change_details", lambda patch_text: [])
     monkeypatch.setattr(
         cli.risk,
         "calculate_risk",
-        lambda changed_files, diff_stats, cmake_signals, api_signals, *, execution_result, policy: risk_result,
+        lambda changed_files, diff_stats, cmake_signals, api_signals, *, execution_result, policy, **kwargs: risk_result,
     )
     monkeypatch.setattr(
         cli.report,
@@ -206,6 +239,7 @@ def test_analyze_format_json_prints_valid_json(monkeypatch, capsys):
     assert captured.err == ""
     assert json.loads(captured.out) == {
         "score": 65,
+        "uncapped_score": 65,
         "level": "MEDIUM",
         "recommendation": "careful_review",
         "changed_files": ["src/foo.cpp"],
@@ -217,6 +251,7 @@ def test_analyze_format_json_prints_valid_json(monkeypatch, capsys):
             "binary_files_changed": 0,
         },
         "reasons": ["Source implementation files changed"],
+        "evidence": [],
         "patch_signals": {
             "cmake": ["Link dependencies changed"],
             "api": [],
@@ -260,12 +295,22 @@ def test_analyze_format_markdown_prints_markdown_report(monkeypatch, capsys):
     monkeypatch.setattr(cli.git_diff, "get_diff_patch", lambda repo, base: "patch text")
     monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", lambda **kwargs: None)
     monkeypatch.setattr(cli.diff_stats, "parse_numstat", lambda numstat_text: stats)
-    monkeypatch.setattr(cli.cmake_analysis, "analyze_cmake_changes", lambda patch_text: ["Link dependencies changed"])
-    monkeypatch.setattr(cli.api_change, "analyze_api_changes", lambda patch_text: [])
+    monkeypatch.setattr(
+        cli.cmake_analysis,
+        "analyze_cmake_change_details",
+        lambda patch_text: [
+            cli.cmake_analysis.CMakeSignalDetail(
+                signal="Link dependencies changed",
+                command="target_link_libraries",
+                file_path="CMakeLists.txt",
+            )
+        ],
+    )
+    monkeypatch.setattr(cli.api_change, "analyze_api_change_details", lambda patch_text: [])
     monkeypatch.setattr(
         cli.risk,
         "calculate_risk",
-        lambda changed_files, diff_stats, cmake_signals, api_signals, *, execution_result, policy: risk_result,
+        lambda changed_files, diff_stats, cmake_signals, api_signals, *, execution_result, policy, **kwargs: risk_result,
     )
     monkeypatch.setattr(
         cli.report,
@@ -343,8 +388,18 @@ def test_analyze_run_checks_format_markdown_uses_execution_result(monkeypatch, c
     monkeypatch.setattr(cli.git_diff, "get_diff_patch", lambda repo, base: "patch text")
     monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", lambda **kwargs: None)
     monkeypatch.setattr(cli.diff_stats, "parse_numstat", lambda numstat_text: stats)
-    monkeypatch.setattr(cli.cmake_analysis, "analyze_cmake_changes", lambda patch_text: ["Link dependencies changed"])
-    monkeypatch.setattr(cli.api_change, "analyze_api_changes", lambda patch_text: [])
+    monkeypatch.setattr(
+        cli.cmake_analysis,
+        "analyze_cmake_change_details",
+        lambda patch_text: [
+            cli.cmake_analysis.CMakeSignalDetail(
+                signal="Link dependencies changed",
+                command="target_link_libraries",
+                file_path="CMakeLists.txt",
+            )
+        ],
+    )
+    monkeypatch.setattr(cli.api_change, "analyze_api_change_details", lambda patch_text: [])
 
     def fake_parse_execution_config(config_data):
         calls.append(("_parse_execution_config", config_data))
@@ -354,7 +409,16 @@ def test_analyze_run_checks_format_markdown_uses_execution_result(monkeypatch, c
         calls.append(("run_execution_checks", repo_path, loaded_config))
         return execution_result
 
-    def fake_calculate_risk(changed_files, diff_stats, cmake_signals, api_signals, *, execution_result, policy):
+    def fake_calculate_risk(
+        changed_files,
+        diff_stats,
+        cmake_signals,
+        api_signals,
+        *,
+        execution_result,
+        policy,
+        **kwargs,
+    ):
         calls.append(("calculate_risk", changed_files, diff_stats, cmake_signals, api_signals, execution_result, policy))
         return risk_result
 
@@ -449,8 +513,8 @@ def test_analyze_uses_default_repo_and_base(monkeypatch):
     monkeypatch.setattr(cli.git_diff, "get_diff_patch", lambda repo, base: "")
     monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", lambda **kwargs: None)
     monkeypatch.setattr(cli.diff_stats, "parse_numstat", lambda numstat_text: DiffStats(0, 0, 0, 0))
-    monkeypatch.setattr(cli.cmake_analysis, "analyze_cmake_changes", lambda patch_text: [])
-    monkeypatch.setattr(cli.api_change, "analyze_api_changes", lambda patch_text: [])
+    monkeypatch.setattr(cli.cmake_analysis, "analyze_cmake_change_details", lambda patch_text: [])
+    monkeypatch.setattr(cli.api_change, "analyze_api_change_details", lambda patch_text: [])
     monkeypatch.setattr(
         cli.risk,
         "calculate_risk",
@@ -1498,8 +1562,8 @@ def _stub_analyze_pipeline_inputs(monkeypatch):
     monkeypatch.setattr(cli.git_diff, "get_diff_patch", lambda repo, base: "patch text")
     monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", lambda **kwargs: None)
     monkeypatch.setattr(cli.diff_stats, "parse_numstat", lambda numstat_text: stats)
-    monkeypatch.setattr(cli.cmake_analysis, "analyze_cmake_changes", lambda patch_text: [])
-    monkeypatch.setattr(cli.api_change, "analyze_api_changes", lambda patch_text: [])
+    monkeypatch.setattr(cli.cmake_analysis, "analyze_cmake_change_details", lambda patch_text: [])
+    monkeypatch.setattr(cli.api_change, "analyze_api_change_details", lambda patch_text: [])
 
 
 def test_analyze_rejects_head_without_merge_base_diff_mode(capsys):
@@ -1901,3 +1965,123 @@ def test_analyze_resolves_commit_metadata_once_and_reuses_immutable_shas(monkeyp
     for diff_cmd in diff_calls:
         assert diff_cmd[-3:] == [merge_base_sha, head_sha, "--"]
     assert payload["metadata"]["config_source"]["commit_sha"] == base_sha
+
+
+@pytest.mark.parametrize("output_format", ["json", "text", "markdown"])
+def test_analyze_emits_structured_evidence_with_files_lines_and_points(tmp_path, capsys, output_format):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for cmd in (
+        ["init", "-b", "main"],
+        ["config", "user.email", "test@example.com"],
+        ["config", "user.name", "Test User"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True, capture_output=True)
+
+    (repo / "CMakeLists.txt").write_text("cmake_minimum_required(VERSION 3.20)\n", encoding="utf-8")
+    (repo / "include").mkdir()
+    (repo / "include" / "widget.hpp").write_text(
+        "#pragma once\nvoid connect(int port);\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "initial"], check=True, capture_output=True)
+
+    subprocess.run(["git", "-C", str(repo), "checkout", "-b", "api-change"], check=True, capture_output=True)
+    (repo / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.20)\ntarget_link_libraries(app PRIVATE core)\n",
+        encoding="utf-8",
+    )
+    (repo / "include" / "widget.hpp").write_text(
+        "#pragma once\nclass Widget;\nbool connect(int port);\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "update cmake and header"], check=True, capture_output=True)
+
+    exit_code = cli.app(
+        [
+            "analyze",
+            "--repo",
+            str(repo),
+            "--base",
+            "main",
+            "--diff-mode",
+            "merge-base",
+            "--format",
+            output_format,
+        ]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert captured.err == ""
+
+    if output_format == "json":
+        payload = json.loads(captured.out)
+        evidence = payload["evidence"]
+        assert payload["score"] == 100
+        assert payload["uncapped_score"] == sum(item["points"] for item in evidence)
+        assert payload["uncapped_score"] > 100
+        assert all(item["points"] == 0 for item in evidence if item["kind"] == "observation")
+
+        cmake_obs = [item for item in evidence if item["rule"] == "cmake_patch_signal"]
+        assert len(cmake_obs) == 1
+        assert cmake_obs[0]["file"] == "CMakeLists.txt"
+        assert cmake_obs[0]["old_lines"] == []
+        assert cmake_obs[0]["new_lines"] == [2]
+
+        api_obs = [item for item in evidence if item["rule"] == "api_patch_signal"]
+        assert len(api_obs) == 1
+        assert api_obs[0]["file"] == "include/widget.hpp"
+        assert api_obs[0]["old_lines"] == [2]
+        assert api_obs[0]["new_lines"] == [2, 3]
+
+        by_rule = {item["rule"]: item for item in evidence if item["kind"] == "scoring"}
+        assert by_rule["cmake_patch_signals"]["points"] == 15
+        assert by_rule["cmake_patch_signals"]["related_ids"] == [cmake_obs[0]["id"]]
+        assert by_rule["sensitive_cmake_patch_signals"]["points"] == 20
+        assert by_rule["sensitive_cmake_patch_signals"]["related_ids"] == [cmake_obs[0]["id"]]
+        assert by_rule["api_patch_signals"]["points"] == 15
+        assert by_rule["api_patch_signals"]["related_ids"] == [api_obs[0]["id"]]
+    elif output_format == "markdown":
+        assert "(uncapped:" in captured.out
+        assert "### Evidence" in captured.out
+        assert "`CMakeLists.txt (new:2)`" in captured.out
+        assert "`include/widget.hpp (old:2, new:2,3)`" in captured.out
+    else:
+        assert "(uncapped:" in captured.out
+        assert "Evidence:" in captured.out
+        assert "[CMakeLists.txt (new:2)]" in captured.out
+        assert "[include/widget.hpp (old:2, new:2,3)]" in captured.out
+
+
+def test_analyze_parses_patch_once_per_analyzer(monkeypatch, tmp_path, capsys):
+    real_cmake_details = cli.cmake_analysis.analyze_cmake_change_details
+    real_api_details = cli.api_change.analyze_api_change_details
+    real_cmake_iter = cli.cmake_analysis.iter_changed_lines
+    real_api_iter = cli.api_change.iter_changed_lines
+    _stub_analyze_pipeline_inputs(monkeypatch)
+    cmake_patch_calls = 0
+    api_patch_calls = 0
+
+    def spy_cmake_iter(patch_text):
+        nonlocal cmake_patch_calls
+        cmake_patch_calls += 1
+        return real_cmake_iter(patch_text)
+
+    def spy_api_iter(patch_text):
+        nonlocal api_patch_calls
+        api_patch_calls += 1
+        return real_api_iter(patch_text)
+
+    monkeypatch.setattr(cli.cmake_analysis, "analyze_cmake_change_details", real_cmake_details)
+    monkeypatch.setattr(cli.api_change, "analyze_api_change_details", real_api_details)
+    monkeypatch.setattr(cli.cmake_analysis, "iter_changed_lines", spy_cmake_iter)
+    monkeypatch.setattr(cli.api_change, "iter_changed_lines", spy_api_iter)
+
+    exit_code = cli.app(["analyze", "--repo", str(tmp_path), "--format", "json"])
+    assert exit_code == 0
+    assert cmake_patch_calls == 1
+    assert api_patch_calls == 1
