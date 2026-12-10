@@ -33,4 +33,9 @@ def analyze_cmake_changes(patch_text: str) -> list[str]:
 
 
 def _is_cmake_file(file_path: str) -> bool:
-    return file_path == "CMakeLists.txt" or file_path.endswith(".cmake")
+    normalized = file_path.replace("\\", "/").lower()
+    return (
+        normalized == "cmakelists.txt"
+        or normalized.endswith("/cmakelists.txt")
+        or normalized.endswith(".cmake")
+    )

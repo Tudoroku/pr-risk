@@ -19,11 +19,13 @@ pr-risk:
       "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
     - >-
       python -m pip install
-      "git+https://github.com/Tudoroku/pr-risk.git@v0.7.0"
+      "git+https://github.com/Tudoroku/pr-risk.git@v0.8.1"
   script:
     - >-
       pr-risk analyze --repo .
       --base "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+      --diff-mode merge-base
+      --config-ref "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
       --format markdown > pr-risk.md
   artifacts:
     when: always
@@ -40,10 +42,10 @@ package installation. The full `python:3.13` image is used here; do not assume
 a slim or custom image has Git. The first command checks that prerequisite.
 For a custom image, install Git and CA certificates when preparing the image.
 
-The package is not published on PyPI. The pinned Git installation is intended
-for use after the `v0.7.0` release tag is published; it is unavailable until
-then. `python -m pip install -e .` applies only when the checked-out repository
-is `pr-risk` itself, not when analyzing another repository.
+The package is not published on PyPI yet. Install from the pinned `v0.8.1` Git
+tag above for C++/CMake repositories. `python -m pip install -e .` applies only
+when the checked-out repository is `pr-risk` itself, not when analyzing another
+repository.
 
 `rules` selects merge request pipelines. `GIT_DEPTH: "0"` requests full Git
 history. The explicit fetch refspec creates or updates the remote-tracking
@@ -63,9 +65,11 @@ authorized read access; do not expose parent-project credentials to
 untrusted forks.
 
 Ordinary MR pipelines check out the source branch, rather than a merged
-result. `pr-risk` uses `git diff BASE`, including tracked working-tree changes,
-so run analysis before build steps that modify tracked files if those changes
-should not enter the report.
+result. Passing `--diff-mode merge-base` isolates strictly changes introduced
+since the branch diverged from the target branch, and `--config-ref` loads
+`.pr-risk.toml` from the trusted target branch so the MR cannot weaken its own
+risk gate. Local analysis continues to default to `--diff-mode working-tree`
+(`git diff BASE`).
 
 The Markdown report is saved as `pr-risk.md` for download. GitLab has no
 equivalent of GitHub's `GITHUB_STEP_SUMMARY` for these reports: use artifacts
@@ -90,15 +94,19 @@ pr-risk:
       "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
     - >-
       python -m pip install
-      "git+https://github.com/Tudoroku/pr-risk.git@v0.7.0"
+      "git+https://github.com/Tudoroku/pr-risk.git@v0.8.1"
   script:
     - >-
       pr-risk analyze --repo .
       --base "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+      --diff-mode merge-base
+      --config-ref "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
       --format json > pr-risk.json
     - >-
       pr-risk analyze --repo .
       --base "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+      --diff-mode merge-base
+      --config-ref "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
       --ci --fail-on high
   artifacts:
     when: always
@@ -135,14 +143,15 @@ Set the threshold explicitly in CI so MR-controlled config cannot choose it.
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Completed analysis without a threshold failure |
-| `1` | Risk reached the threshold, or a handled Git/runner validation error occurred |
-| `2` | Argument parsing/validation failed |
+| `1` | Risk reached the threshold, or a handled Git, configuration, or runner validation error occurred |
+| `2` | Argument parsing/validation failed (e.g., `--fail-on` without `--ci`, `--head` without `--diff-mode merge-base`, or `--config` with `--config-ref`) |
 
-Tool/configuration failures follow separate error paths. Handled Git and
-runner validation errors write to stderr; invalid configuration currently
-raises an uncaught exception with a traceback on stderr. Other uncaught
-failures may also behave separately. Inspect the report and stderr to
-distinguish analysis errors from a risk threshold failure.
+Handled Git errors, configuration errors (invalid TOML, invalid policy/execution
+settings, missing explicit `--config` files, or invalid `--config-ref` refs),
+and runner validation errors exit with code `1` and print a structured
+`error: ...` message to stderr without a Python traceback. Inspect the report
+and stderr to distinguish analysis or configuration errors from a risk threshold
+failure.
 
 Failed or timed-out configured build/test commands are execution evidence
 used in scoring, not necessarily fatal CLI errors. For example, a missing
@@ -176,6 +185,8 @@ script:
   - >-
     pr-risk analyze --repo .
     --base "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    --diff-mode merge-base
+    --config-ref "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
     --run-checks --executor docker --format markdown
     --ci --fail-on high > pr-risk.md
 ```
@@ -186,8 +197,10 @@ which must contain CMake and the other build/test tools.
 
 ## Security and limitations
 
-Security warning: `.pr-risk.toml` comes from the MR's own checkout, so the MR
-can define arbitrary build/test commands. Strongly avoid `--run-checks` on
+Security warning: without `--config` or `--config-ref`, `.pr-risk.toml` comes
+from the MR's own checkout, so the MR can define arbitrary build/test commands.
+Even with `--config-ref`, build/test execution runs code from the MR checkout
+(such as `CMakeLists.txt` and C++ tests). Strongly avoid `--run-checks` on
 untrusted MRs, including forks; use it only for trusted branches or internal
 MRs whose authors and configuration you trust. Internal origin alone is not
 a trust guarantee.

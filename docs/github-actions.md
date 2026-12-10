@@ -33,27 +33,28 @@ jobs:
       - name: Install pr-risk
         run: >-
           python -m pip install
-          "git+https://github.com/Tudoroku/pr-risk.git@v0.7.0"
+          "git+https://github.com/Tudoroku/pr-risk.git@v0.8.1"
       - name: Write Markdown summary
         shell: bash
         run: >-
           pr-risk analyze --repo . --base "origin/${{ github.base_ref }}"
+          --diff-mode merge-base --config-ref "origin/${{ github.base_ref }}"
           --format markdown | tee -a "$GITHUB_STEP_SUMMARY"
 ```
 
-The package is not published on PyPI. The pinned installation requires the
-`v0.7.0` tag, which will be published at the end of the release milestone.
-Until then, this installation example cannot be used as written.
-
-For integration into other C++/CMake repositories, install from the pinned
-Git tag above. `python -m pip install -e .` is appropriate only when the
-checked-out repository is `pr-risk` itself.
+The package is not published on PyPI yet. For integration into other C++/CMake
+repositories, install from the pinned `v0.8.1` Git tag above.
+`python -m pip install -e .` is appropriate only when the checked-out repository
+is `pr-risk` itself.
 
 `fetch-depth: 0` fetches the history and branch refs needed for the comparison.
 `github.base_ref` selects the PR's target branch instead of assuming its name.
-Checkout uses GitHub's PR merge ref by default; the analysis compares that
-checkout against the target branch. `pr-risk` uses `git diff BASE`, including
-any tracked working-tree changes made before analysis.
+`--diff-mode merge-base` compares strictly from the Git merge-base to `HEAD`,
+isolating PR-introduced changes even when the target branch has moved ahead.
+`--config-ref "origin/${{ github.base_ref }}"` loads `.pr-risk.toml` from the
+trusted target branch instead of the PR checkout so a PR cannot weaken its own
+policy weights, thresholds, or CI settings. Local runs continue to default to
+`--diff-mode working-tree` (`git diff BASE`).
 
 `--format markdown` writes the report to stdout. `tee` both shows it in the job
 log and appends it to `GITHUB_STEP_SUMMARY`, which GitHub renders on the run
@@ -69,6 +70,7 @@ To fail on HIGH risk, add this step after installation:
 - name: Enforce risk threshold
   run: >-
     pr-risk analyze --repo . --base "origin/${{ github.base_ref }}"
+    --diff-mode merge-base --config-ref "origin/${{ github.base_ref }}"
     --ci --fail-on high
 ```
 
@@ -91,8 +93,8 @@ threshold explicitly in the workflow to keep it independent of PR config.
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Analysis succeeded and the selected threshold did not fail |
-| `1` | Risk met or exceeded the threshold, or a handled Git/runner validation error occurred |
-| `2` | Argument parsing/validation failed, including `--fail-on` without `--ci` |
+| `1` | Risk met or exceeded the threshold, or a handled Git, configuration, or runner validation error occurred |
+| `2` | Argument parsing/validation failed (e.g., `--fail-on` without `--ci`, `--head` without `--diff-mode merge-base`, or `--config` with `--config-ref`) |
 
 Failed or timed-out configured build/test commands are execution evidence
 used in risk scoring, not necessarily fatal CLI errors. With `--ci`, they
@@ -102,14 +104,13 @@ it does not automatically make `--ci --fail-on high` return `1`. Without
 `--ci`, completed analysis returns `0` regardless of risk level or failed
 configured checks.
 
-Analysis/configuration failures follow separate error paths. Handled Git
-errors and runner validation errors return `1` and write an error to stderr.
-Invalid configuration currently raises an uncaught exception with a traceback
-on stderr rather than a structured CLI error; other uncaught tool failures
-may also behave separately. Inspect the report and stderr to distinguish
-analysis failures from a risk threshold failure. Successful stdout contains
-only the requested report; captured build/test stdout and stderr are neither
-printed nor serialized into reports.
+Handled Git errors, configuration errors (invalid TOML, invalid policy/execution
+values, missing explicit `--config` files, or invalid `--config-ref` refs), and
+runner validation errors return exit code `1` and write a structured `error: ...`
+message to stderr without a Python traceback. Inspect the report and stderr to
+distinguish analysis or configuration errors from a risk threshold failure.
+Successful stdout contains only the requested report; captured build/test stdout
+and stderr are neither printed nor serialized into reports.
 
 ## Keep JSON artifacts when the threshold fails
 
@@ -120,10 +121,12 @@ Generate the JSON report before enforcing the threshold:
 - name: Write JSON report
   run: >-
     pr-risk analyze --repo . --base "origin/${{ github.base_ref }}"
+    --diff-mode merge-base --config-ref "origin/${{ github.base_ref }}"
     --format json > pr-risk.json
 - name: Enforce risk threshold
   run: >-
     pr-risk analyze --repo . --base "origin/${{ github.base_ref }}"
+    --diff-mode merge-base --config-ref "origin/${{ github.base_ref }}"
     --ci --fail-on high
 - name: Upload JSON report
   uses: actions/upload-artifact@v4
@@ -141,11 +144,13 @@ producing one.
 
 ## Docker checks on trusted branches or internal PRs
 
-Security warning: `.pr-risk.toml` is read from the PR's own checkout, so a PR
-can define arbitrary build/test commands. Do not use `--run-checks` on
-untrusted PRs, including forks. Never combine `--run-checks` with
-`pull_request_target`. Use it only on trusted branches or internal PRs whose
-authors and repository configuration you trust. Docker execution does not
+Security warning: without `--config` or `--config-ref`, `.pr-risk.toml` is
+read from the PR's own checkout, so a PR can define arbitrary build/test
+commands. Even with `--config-ref`, build/test commands still execute code from
+the PR checkout (such as `CMakeLists.txt` and C++ test binaries). Do not use
+`--run-checks` on untrusted PRs, including forks. Never combine `--run-checks`
+with `pull_request_target`. Use it only on trusted branches or internal PRs
+whose authors and repository configuration you trust. Docker execution does not
 make untrusted commands safe: the repository is mounted writable, and Docker
 is not a complete security sandbox.
 
@@ -156,6 +161,7 @@ For a workflow restricted to trusted PRs, replace the summary step with:
   shell: bash
   run: |
     pr-risk analyze --repo . --base "origin/${{ github.base_ref }}" \
+      --diff-mode merge-base --config-ref "origin/${{ github.base_ref }}" \
       --run-checks --executor docker --format markdown \
       --ci --fail-on high | tee -a "$GITHUB_STEP_SUMMARY"
 ```

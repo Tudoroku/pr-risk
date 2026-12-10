@@ -14,6 +14,7 @@ def test_iter_changed_lines_extracts_added_line():
             file_path="include/widget.hpp",
             change_type="added",
             content="class Widget;",
+            line_number=2,
         )
     ]
 
@@ -31,6 +32,7 @@ def test_iter_changed_lines_extracts_removed_line():
             file_path="src/widget.cpp",
             change_type="removed",
             content="int old_value();",
+            line_number=1,
         )
     ]
 
@@ -45,14 +47,16 @@ def test_iter_changed_lines_tracks_current_file():
 """
 
     assert list(iter_changed_lines(patch)) == [
-        PatchLine("src/widget.cpp", "removed", "int old_value();"),
-        PatchLine("src/widget.cpp", "added", "int new_value();"),
+        PatchLine("src/widget.cpp", "removed", "int old_value();", line_number=1),
+        PatchLine("src/widget.cpp", "added", "int new_value();", line_number=1),
     ]
 
 
 def test_iter_changed_lines_ignores_patch_metadata_lines():
     patch = """diff --git a/src/widget.cpp b/src/widget.cpp
 index 1111111..2222222 100644
+old mode 100644
+new mode 100755
 new file mode 100644
 deleted file mode 100644
 --- a/src/widget.cpp
@@ -60,10 +64,11 @@ deleted file mode 100644
 @@ -1,0 +1 @@
 +int value();
  context line
+\\ No newline at end of file
 """
 
     assert list(iter_changed_lines(patch)) == [
-        PatchLine("src/widget.cpp", "added", "int value();")
+        PatchLine("src/widget.cpp", "added", "int value();", line_number=1)
     ]
 
 
@@ -82,9 +87,9 @@ diff --git a/include/widget.hpp b/include/widget.hpp
 """
 
     assert list(iter_changed_lines(patch)) == [
-        PatchLine("src/widget.cpp", "removed", "int old_value();"),
-        PatchLine("src/widget.cpp", "added", "int new_value();"),
-        PatchLine("include/widget.hpp", "added", "class Widget;"),
+        PatchLine("src/widget.cpp", "removed", "int old_value();", line_number=1),
+        PatchLine("src/widget.cpp", "added", "int new_value();", line_number=1),
+        PatchLine("include/widget.hpp", "added", "class Widget;", line_number=1),
     ]
 
 
@@ -101,7 +106,7 @@ def test_iter_changed_lines_handles_path_with_spaces():
 """
 
     assert list(iter_changed_lines(patch)) == [
-        PatchLine("src/file with spaces.cpp", "added", "int value();")
+        PatchLine("src/file with spaces.cpp", "added", "int value();", line_number=1)
     ]
 
 
@@ -115,5 +120,63 @@ deleted file mode 100644
 """
 
     assert list(iter_changed_lines(patch)) == [
-        PatchLine("src/removed.cpp", "removed", "int removed();")
+        PatchLine("src/removed.cpp", "removed", "int removed();", line_number=1)
+    ]
+
+
+def test_iter_changed_lines_handles_path_containing_b_slash():
+    patch = """diff --git a/dir b/widget.hpp b/dir b/widget.hpp
+--- a/dir b/widget.hpp
++++ b/dir b/widget.hpp
+@@ -10,0 +11,2 @@
++class Widget;
++void reset();
+"""
+
+    assert list(iter_changed_lines(patch)) == [
+        PatchLine("dir b/widget.hpp", "added", "class Widget;", line_number=11),
+        PatchLine("dir b/widget.hpp", "added", "void reset();", line_number=12),
+    ]
+
+
+def test_iter_changed_lines_handles_quoted_and_utf8_escaped_paths():
+    patch = (
+        'diff --git "a/include/caf\\303\\251 \\"quote\\".hpp" "b/include/caf\\303\\251 \\"quote\\".hpp"\n'
+        '--- "a/include/caf\\303\\251 \\"quote\\".hpp"\n'
+        '+++ "b/include/caf\\303\\251 \\"quote\\".hpp"\n'
+        "@@ -4,1 +4,2 @@\n"
+        "-class Old;\n"
+        "+class New;\n"
+        "+void open();\n"
+    )
+
+    assert list(iter_changed_lines(patch)) == [
+        PatchLine('include/café "quote".hpp', "removed", "class Old;", line_number=4),
+        PatchLine('include/café "quote".hpp', "added", "class New;", line_number=4),
+        PatchLine('include/café "quote".hpp', "added", "void open();", line_number=5),
+    ]
+
+
+def test_iter_changed_lines_handles_renames_and_binary_files():
+    patch = """diff --git a/include/old b/widget.hpp b/include/new b/widget.hpp
+similarity index 85%
+rename from include/old b/widget.hpp
+rename to include/new b/widget.hpp
+--- a/include/old b/widget.hpp
++++ b/include/new b/widget.hpp
+@@ -3 +3 @@
+-void old_api();
++void new_api();
+diff --git a/assets/icon.png b/assets/icon.png
+index 1111111..2222222 100644
+Binary files a/assets/icon.png and b/assets/icon.png differ
+diff --git a/src/pure_old.cpp b/src/pure_new.cpp
+similarity index 100%
+rename from src/pure_old.cpp
+rename to src/pure_new.cpp
+"""
+
+    assert list(iter_changed_lines(patch)) == [
+        PatchLine("include/new b/widget.hpp", "removed", "void old_api();", line_number=3),
+        PatchLine("include/new b/widget.hpp", "added", "void new_api();", line_number=3),
     ]

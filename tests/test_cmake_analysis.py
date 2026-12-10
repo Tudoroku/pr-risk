@@ -83,3 +83,9 @@ def test_analyze_cmake_changes_deduplicates_signals_in_stable_order():
 
 def test_analyze_cmake_changes_empty_patch_returns_no_signals():
     assert analyze_cmake_changes("") == []
+
+
+def test_analyze_cmake_changes_detects_nested_cmakelists():
+    patch = _patch("sub/module/CMakeLists.txt", ["+target_link_libraries(mod PRIVATE core)"])
+
+    assert analyze_cmake_changes(patch) == ["Link dependencies changed"]

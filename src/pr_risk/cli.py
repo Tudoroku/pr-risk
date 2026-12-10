@@ -34,7 +34,23 @@ def app(argv: list[str] | None = None) -> int:
             parser.error(f"argument --executor: {exc}")
         if args.fail_on is not None and not args.ci:
             parser.error("argument --fail-on: requires --ci")
-        return _run_analyze(args.repo, args.base, args.format, args.run_checks, executor, args.ci, args.fail_on)
+        if args.head is not None and args.diff_mode != "merge-base":
+            parser.error("argument --head: requires --diff-mode merge-base")
+        if args.config is not None and args.config_ref is not None:
+            parser.error("argument --config-ref: not allowed with argument --config")
+        return _run_analyze(
+            args.repo,
+            args.base,
+            args.format,
+            args.run_checks,
+            executor,
+            args.ci,
+            args.fail_on,
+            diff_mode=args.diff_mode,
+            head=args.head,
+            config_path=args.config,
+            config_ref=args.config_ref,
+        )
 
     parser.print_help()
     return 1
@@ -48,6 +64,10 @@ def _build_parser() -> argparse.ArgumentParser:
     analyze_parser = subparsers.add_parser("analyze")
     analyze_parser.add_argument("--repo", default=".")
     analyze_parser.add_argument("--base", default="main")
+    analyze_parser.add_argument("--head", default=None)
+    analyze_parser.add_argument("--diff-mode", choices=git_diff.VALID_DIFF_MODES, default="working-tree")
+    analyze_parser.add_argument("--config", default=None)
+    analyze_parser.add_argument("--config-ref", default=None)
     analyze_parser.add_argument("--format", choices=("text", "json", "markdown"), default="text")
     analyze_parser.add_argument("--run-checks", action="store_true", default=False)
     analyze_parser.add_argument("--executor", default=None)
@@ -77,11 +97,30 @@ def _run_analyze(
     executor: str | None = None,
     ci: bool = False,
     fail_on: str | None = None,
+    *,
+    diff_mode: str = "working-tree",
+    head: str | None = None,
+    config_path: str | None = None,
+    config_ref: str | None = None,
 ) -> int:
     try:
-        changed_files = git_diff.get_changed_files(repo=repo, base=base)
-        numstat_text = git_diff.get_diff_numstat(repo=repo, base=base)
-        patch_text = git_diff.get_diff_patch(repo=repo, base=base)
+        diff_metadata = git_diff.resolve_diff_metadata(
+            repo=repo, base=base, head=head, diff_mode=diff_mode
+        )
+        if diff_metadata is not None:
+            changed_files = git_diff.get_changed_files(
+                repo=repo, base=base, metadata=diff_metadata
+            )
+            numstat_text = git_diff.get_diff_numstat(
+                repo=repo, base=base, metadata=diff_metadata
+            )
+            patch_text = git_diff.get_diff_patch(
+                repo=repo, base=base, metadata=diff_metadata
+            )
+        else:
+            changed_files = git_diff.get_changed_files(repo=repo, base=base)
+            numstat_text = git_diff.get_diff_numstat(repo=repo, base=base)
+            patch_text = git_diff.get_diff_patch(repo=repo, base=base)
     except git_diff.GitDiffError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -92,9 +131,20 @@ def _run_analyze(
     execution_result = None
     repo_path = Path(repo)
 
+    resolved_config_sha = None
+    if config_ref is not None and diff_metadata is not None:
+        if config_ref == diff_metadata.base_ref:
+            resolved_config_sha = diff_metadata.base_sha
+        elif config_ref == diff_metadata.head_ref and diff_metadata.head_sha is not None:
+            resolved_config_sha = diff_metadata.head_sha
+
     try:
-        policy, execution_config = config.load_analysis_config(
-            repo_path, include_execution=run_checks or (ci and fail_on is None)
+        policy, execution_config, config_source = config.load_analysis_config_with_source(
+            repo_path,
+            include_execution=run_checks or (ci and fail_on is None),
+            config_path=Path(config_path) if config_path is not None else None,
+            config_ref=config_ref,
+            resolved_config_sha=resolved_config_sha,
         )
     except config.ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -102,6 +152,12 @@ def _run_analyze(
 
     if run_checks:
         assert execution_config is not None
+        if diff_mode == "merge-base" and diff_metadata is not None and diff_metadata.head_sha is not None:
+            try:
+                git_diff.verify_checkout_matches_commit(repo=repo, expected_sha=diff_metadata.head_sha)
+            except git_diff.GitDiffError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
         if executor is not None:
             execution_config = replace(execution_config, executor=executor)
         try:
@@ -119,6 +175,9 @@ def _run_analyze(
         policy=policy,
     )
 
+    include_config_source = diff_metadata is not None or config_source.kind in {"file", "git-ref"}
+    report_config_source = config_source if include_config_source else None
+
     if output_format == "json":
         print(
             json.dumps(
@@ -131,10 +190,17 @@ def _run_analyze(
                     run_checks,
                     execution_config,
                     execution_result,
+                    diff_metadata=diff_metadata,
+                    config_source=report_config_source,
                 )
             )
         )
     elif output_format == "markdown":
+        md_kwargs: dict[str, object] = {}
+        if diff_metadata is not None:
+            md_kwargs["diff_metadata"] = diff_metadata
+        if report_config_source is not None:
+            md_kwargs["config_source"] = report_config_source
         print(
             markdown_report.render_markdown_report(
                 result,
@@ -144,13 +210,26 @@ def _run_analyze(
                 api_signals,
                 execution_result,
                 recommendation.recommend_review(result, execution_result),
+                **md_kwargs,
             ),
             end="",
         )
     elif run_checks:
-        report.print_report(changed_files, result, stats, cmake_signals, api_signals, execution_result)
+        report_kwargs: dict[str, object] = {}
+        if diff_metadata is not None:
+            report_kwargs["diff_metadata"] = diff_metadata
+        if report_config_source is not None:
+            report_kwargs["config_source"] = report_config_source
+        report.print_report(
+            changed_files, result, stats, cmake_signals, api_signals, execution_result, **report_kwargs
+        )
     else:
-        report.print_report(changed_files, result, stats, cmake_signals, api_signals)
+        report_kwargs = {}
+        if diff_metadata is not None:
+            report_kwargs["diff_metadata"] = diff_metadata
+        if report_config_source is not None:
+            report_kwargs["config_source"] = report_config_source
+        report.print_report(changed_files, result, stats, cmake_signals, api_signals, **report_kwargs)
     if ci:
         configured_fail_on = execution_config.ci_fail_on if execution_config is not None else "never"
         return _ci_exit_code(result.level, fail_on or configured_fail_on)
@@ -175,8 +254,11 @@ def _json_report(
     run_checks: bool,
     execution_config: config.ExecutionConfig | None,
     execution_result: runner.ExecutionResult | None,
+    *,
+    diff_metadata: git_diff.DiffMetadata | None = None,
+    config_source: config.ConfigSource | None = None,
 ) -> dict[str, object]:
-    return {
+    payload: dict[str, object] = {
         "score": result.score,
         "level": result.level,
         "recommendation": recommendation.recommend_review(result, execution_result),
@@ -189,6 +271,12 @@ def _json_report(
         },
         "execution": _json_execution(run_checks, execution_config, execution_result),
     }
+    if diff_metadata is not None or config_source is not None:
+        metadata: dict[str, object] = asdict(diff_metadata) if diff_metadata is not None else {}
+        if config_source is not None:
+            metadata["config_source"] = asdict(config_source)
+        payload["metadata"] = metadata
+    return payload
 
 
 def _json_execution(

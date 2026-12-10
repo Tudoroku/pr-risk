@@ -2,7 +2,9 @@ from rich import box
 from rich.console import Console
 from rich.table import Table
 
+from pr_risk.config import ConfigSource
 from pr_risk.diff_stats import DiffStats
+from pr_risk.git_diff import DiffMetadata
 from pr_risk.recommendation import recommend_review
 from pr_risk.risk import RiskResult
 from pr_risk.runner import CommandResult, ExecutionResult
@@ -24,10 +26,15 @@ def print_report(
     cmake_signals: list[str] | None = None,
     api_signals: list[str] | None = None,
     execution_result: ExecutionResult | None = None,
+    *,
+    diff_metadata: DiffMetadata | None = None,
+    config_source: ConfigSource | None = None,
 ) -> None:
     console = Console()
 
     console.print("PR Risk Report", style="bold")
+    if diff_metadata is not None or config_source is not None:
+        _print_analysis_metadata(console, diff_metadata, config_source)
     console.print(_changed_files_table(changed_files))
     if diff_stats is not None:
         console.print(_diff_stats_table(diff_stats))
@@ -40,6 +47,37 @@ def print_report(
     _print_patch_signals(console, cmake_signals or [], api_signals or [])
     if execution_result is not None:
         _print_execution_checks(console, execution_result)
+
+
+def _print_analysis_metadata(
+    console: Console,
+    diff_metadata: DiffMetadata | None,
+    config_source: ConfigSource | None = None,
+) -> None:
+    console.print("Analysis Metadata:")
+    if diff_metadata is not None:
+        console.print(f"- Diff mode: {diff_metadata.diff_mode}", soft_wrap=True)
+        console.print(f"- Base: {diff_metadata.base_ref} ({diff_metadata.base_sha})", soft_wrap=True)
+        if diff_metadata.diff_mode == "merge-base":
+            console.print(f"- Head: {diff_metadata.head_ref} ({diff_metadata.head_sha})", soft_wrap=True)
+            console.print(f"- Merge base: {diff_metadata.merge_base_sha}", soft_wrap=True)
+        elif diff_metadata.head_sha is not None:
+            console.print(f"- Head: working tree (HEAD {diff_metadata.head_sha})", soft_wrap=True)
+        else:
+            console.print("- Head: working tree", soft_wrap=True)
+    if config_source is not None:
+        console.print(f"- Config source: {_format_config_source(config_source)}", soft_wrap=True)
+
+
+def _format_config_source(config_source: ConfigSource) -> str:
+    details = []
+    if config_source.location:
+        details.append(config_source.location)
+    if config_source.commit_sha:
+        details.append(config_source.commit_sha)
+    if not details:
+        return config_source.kind
+    return f"{config_source.kind} ({', '.join(details)})"
 
 
 def _print_recommendation(

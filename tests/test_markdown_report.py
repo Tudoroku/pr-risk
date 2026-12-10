@@ -1,4 +1,6 @@
+from pr_risk.config import ConfigSource
 from pr_risk.diff_stats import DiffStats
+from pr_risk.git_diff import DiffMetadata
 from pr_risk.markdown_report import render_markdown_report
 from pr_risk.risk import RiskResult
 from pr_risk.runner import CommandResult, ExecutionResult
@@ -129,6 +131,35 @@ def test_render_markdown_report_does_not_include_stdout_or_stderr():
 
     assert "secret stdout" not in output
     assert "secret stderr" not in output
+
+
+def test_render_markdown_report_includes_analysis_metadata_when_provided():
+    metadata = DiffMetadata(
+        diff_mode="merge-base",
+        base_ref="origin/main",
+        base_sha="a" * 40,
+        head_ref="HEAD",
+        head_sha="b" * 40,
+        merge_base_sha="c" * 40,
+    )
+    output = render_markdown_report(
+        risk_result=RiskResult(score=25, level="LOW", reasons=["reason"]),
+        changed_files=["src/widget.cpp"],
+        diff_stats=DiffStats(1, 10, 2, 12),
+        cmake_signals=[],
+        api_signals=[],
+        execution_result=None,
+        recommendation="normal_review",
+        diff_metadata=metadata,
+        config_source=ConfigSource(kind="git-ref", location="origin/main:.pr-risk.toml", commit_sha="a" * 40),
+    )
+
+    assert "### Analysis Metadata" in output
+    assert "- Diff mode: `merge-base`" in output
+    assert f"- Base: `origin/main` (`{'a' * 40}`)" in output
+    assert f"- Head: `HEAD` (`{'b' * 40}`)" in output
+    assert f"- Merge base: `{'c' * 40}`" in output
+    assert f"- Config source: `git-ref` (`origin/main:.pr-risk.toml`, `{'a' * 40}`)" in output
 
 
 def _command_result(

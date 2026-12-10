@@ -1,4 +1,6 @@
+from pr_risk.config import ConfigSource
 from pr_risk.diff_stats import DiffStats
+from pr_risk.git_diff import DiffMetadata
 from pr_risk.report import print_report
 from pr_risk.risk import RiskResult
 from pr_risk.runner import CommandResult, ExecutionResult
@@ -286,6 +288,33 @@ def test_print_report_does_not_output_execution_stdout_or_stderr(capsys):
     output = capsys.readouterr().out
     assert "secret stdout" not in output
     assert "secret stderr" not in output
+
+
+def test_print_report_outputs_analysis_metadata_when_provided(capsys):
+    risk = RiskResult(score=25, level="LOW", reasons=["reason"])
+    metadata = DiffMetadata(
+        diff_mode="merge-base",
+        base_ref="origin/main",
+        base_sha="a" * 40,
+        head_ref="HEAD",
+        head_sha="b" * 40,
+        merge_base_sha="c" * 40,
+    )
+
+    print_report(
+        ["src/widget.cpp"],
+        risk,
+        diff_metadata=metadata,
+        config_source=ConfigSource(kind="git-ref", location="origin/main:.pr-risk.toml", commit_sha="a" * 40),
+    )
+
+    output = capsys.readouterr().out
+    assert "Analysis Metadata:" in output
+    assert "- Diff mode: merge-base" in output
+    assert f"- Base: origin/main ({'a' * 40})" in output
+    assert f"- Head: HEAD ({'b' * 40})" in output
+    assert f"- Merge base: {'c' * 40}" in output
+    assert f"- Config source: git-ref (origin/main:.pr-risk.toml, {'a' * 40})" in output
 
 
 def _command_result(

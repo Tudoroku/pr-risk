@@ -2,11 +2,19 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 import tomllib
 
+from pr_risk import git_diff
 from pr_risk.risk import RiskLimits, RiskPolicy, RiskThresholds, RiskWeights
 
 
 class ConfigError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class ConfigSource:
+    kind: str
+    location: str | None = None
+    commit_sha: str | None = None
 
 
 @dataclass(frozen=True)
@@ -37,10 +45,36 @@ def load_analysis_config(
     repo_path: Path, *, include_execution: bool
 ) -> tuple[RiskPolicy, ExecutionConfig | None]:
     """Validate the policy and any active execution settings from one TOML read."""
-    config_data = _read_config(repo_path)
+    policy, execution_config, _source = load_analysis_config_with_source(
+        repo_path, include_execution=include_execution
+    )
+    return policy, execution_config
+
+
+def load_analysis_config_with_source(
+    repo_path: Path,
+    *,
+    include_execution: bool,
+    config_path: Path | None = None,
+    config_ref: str | None = None,
+    resolved_config_sha: str | None = None,
+) -> tuple[RiskPolicy, ExecutionConfig | None, ConfigSource]:
+    """Load and validate policy and active execution settings from checkout, file, or Git ref."""
+    if config_path is not None and config_ref is not None:
+        raise ConfigError("Cannot specify both config_path and config_ref")
+
+    if config_path is not None:
+        config_data, source = _read_explicit_config_file(config_path)
+    elif config_ref is not None:
+        config_data, source = _read_config_from_ref(
+            repo_path, config_ref, resolved_sha=resolved_config_sha
+        )
+    else:
+        config_data, source = _read_checkout_config(repo_path)
+
     policy = _parse_policy(config_data)
     execution_config = _parse_execution_config(config_data) if include_execution else None
-    return policy, execution_config
+    return policy, execution_config, source
 
 
 def _parse_execution_config(config_data: dict[str, object]) -> ExecutionConfig:
@@ -60,16 +94,56 @@ def _parse_execution_config(config_data: dict[str, object]) -> ExecutionConfig:
 
 
 def _read_config(repo_path: Path) -> dict[str, object]:
+    config_data, _source = _read_checkout_config(repo_path)
+    return config_data
+
+
+def _read_checkout_config(repo_path: Path) -> tuple[dict[str, object], ConfigSource]:
     config_path = repo_path / ".pr-risk.toml"
     try:
         with config_path.open("rb") as config_file:
-            return tomllib.load(config_file)
+            return tomllib.load(config_file), ConfigSource(kind="checkout", location=".pr-risk.toml")
     except FileNotFoundError:
-        return {}
+        return {}, ConfigSource(kind="default")
     except (ValueError, RecursionError) as exc:
         raise ConfigError(f"Invalid TOML in {config_path}: {exc}") from exc
     except OSError as exc:
         raise ConfigError(f"Could not read {config_path}: {exc.strerror}") from exc
+
+
+def _read_explicit_config_file(config_path: Path) -> tuple[dict[str, object], ConfigSource]:
+    try:
+        with config_path.open("rb") as config_file:
+            return tomllib.load(config_file), ConfigSource(kind="file", location=str(config_path))
+    except FileNotFoundError as exc:
+        raise ConfigError(f"Config file not found: {config_path}") from exc
+    except (ValueError, RecursionError) as exc:
+        raise ConfigError(f"Invalid TOML in {config_path}: {exc}") from exc
+    except OSError as exc:
+        raise ConfigError(f"Could not read {config_path}: {exc.strerror}") from exc
+
+
+def _read_config_from_ref(
+    repo_path: Path,
+    config_ref: str,
+    *,
+    resolved_sha: str | None = None,
+) -> tuple[dict[str, object], ConfigSource]:
+    location = f"{config_ref}:.pr-risk.toml"
+    lookup_ref = resolved_sha or config_ref
+    try:
+        commit_sha, raw_bytes = git_diff.read_file_at_ref(str(repo_path), lookup_ref, ".pr-risk.toml")
+    except git_diff.GitDiffError as exc:
+        raise ConfigError(f"Could not read {location}: {exc}") from exc
+
+    if raw_bytes is None:
+        return {}, ConfigSource(kind="default", location=location, commit_sha=commit_sha)
+
+    try:
+        text = raw_bytes.decode("utf-8")
+        return tomllib.loads(text), ConfigSource(kind="git-ref", location=location, commit_sha=commit_sha)
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise ConfigError(f"Invalid TOML in {location}: {exc}") from exc
 
 
 def _parse_policy(config_data: dict[str, object]) -> RiskPolicy:

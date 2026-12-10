@@ -4,9 +4,11 @@ import pytest
 
 from pr_risk.config import (
     ConfigError,
+    ConfigSource,
     DockerConfig,
     ExecutionConfig,
     load_analysis_config,
+    load_analysis_config_with_source,
     load_config,
     load_policy,
 )
@@ -422,3 +424,87 @@ def test_load_config_treats_blank_command_strings_as_missing(tmp_path):
         test_command=None,
         timeout_seconds=300,
     )
+
+
+def test_load_analysis_config_with_source_external_file_ignores_checkout(tmp_path):
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    _write_config(repo_dir, "[policy.weights]\nmissing_tests = 0\n")
+
+    external = tmp_path / "trusted.toml"
+    external.write_text(
+        "[policy.weights]\nmissing_tests = 50\n[ci]\nfail_on = \"high\"\n",
+        encoding="utf-8",
+    )
+
+    policy, exec_cfg, source = load_analysis_config_with_source(
+        repo_dir, include_execution=True, config_path=external
+    )
+
+    assert policy.weights.missing_tests == 50
+    assert exec_cfg is not None and exec_cfg.ci_fail_on == "high"
+    assert source == ConfigSource(kind="file", location=str(external))
+
+
+def test_load_analysis_config_with_source_missing_explicit_file_raises(tmp_path):
+    with pytest.raises(ConfigError, match="Config file not found"):
+        load_analysis_config_with_source(
+            tmp_path, include_execution=False, config_path=tmp_path / "missing.toml"
+        )
+
+
+def test_load_analysis_config_with_source_rejects_both_path_and_ref(tmp_path):
+    with pytest.raises(ConfigError, match="Cannot specify both"):
+        load_analysis_config_with_source(
+            tmp_path,
+            include_execution=False,
+            config_path=tmp_path / "trusted.toml",
+            config_ref="main",
+        )
+
+
+def test_load_analysis_config_with_source_reads_git_ref_and_handles_missing_config(tmp_path):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for cmd in (
+        ["init", "-b", "main"],
+        ["config", "user.email", "test@example.com"],
+        ["config", "user.name", "Test User"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True, capture_output=True)
+
+    (repo / "README.md").write_text("# repo\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "initial without config"], check=True, capture_output=True)
+
+    # Valid ref with no .pr-risk.toml falls back cleanly to defaults
+    policy, exec_cfg, source = load_analysis_config_with_source(
+        repo, include_execution=True, config_ref="main"
+    )
+    assert policy == RiskPolicy()
+    assert exec_cfg == ExecutionConfig(None, None, 300)
+    assert source.kind == "default"
+    assert source.location == "main:.pr-risk.toml"
+    assert source.commit_sha is not None and len(source.commit_sha) == 40
+
+    # Commit trusted config on main
+    _write_config(repo, "[policy.weights]\ncmake = 45\n")
+    subprocess.run(["git", "-C", str(repo), "add", ".pr-risk.toml"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "add trusted config"], check=True, capture_output=True)
+
+    # Tamper with working tree .pr-risk.toml
+    _write_config(repo, "[policy.weights]\ncmake = 0\n")
+
+    policy2, _exec2, source2 = load_analysis_config_with_source(
+        repo, include_execution=False, config_ref="main"
+    )
+    assert policy2.weights.cmake == 45
+    assert source2.kind == "git-ref"
+    assert source2.location == "main:.pr-risk.toml"
+    assert source2.commit_sha is not None and len(source2.commit_sha) == 40
+
+    # Invalid ref raises ConfigError
+    with pytest.raises(ConfigError, match="Could not read missing-ref:.pr-risk.toml"):
+        load_analysis_config_with_source(repo, include_execution=False, config_ref="missing-ref")
