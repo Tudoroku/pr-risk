@@ -376,3 +376,114 @@ def test_openai_provider_rejects_deeply_nested_json_array_payload():
 
     with pytest.raises(LLMResponseError):
         provider.complete(ProviderRequest("sys", "usr"))
+
+
+def test_openai_provider_rejects_unpaired_unicode_surrogates():
+    surrogate_body = b'{"choices":[{"message":{"content":"bad \\ud800 surrogate"}}]}'
+
+    class SurrogateJsonClient:
+        def post(self, *args, **kwargs):
+            return Mock(status_code=200, headers={}, content=surrogate_body)
+
+    provider = OpenAICompatibleProvider(
+        ProviderConfig(api_key="sk-test-key-000000000000"),
+        http_client=SurrogateJsonClient(),
+    )
+
+    with pytest.raises(LLMResponseError, match="invalid Unicode"):
+        provider.complete(ProviderRequest("sys", "usr"))
+
+
+def test_openai_provider_real_httpx_mock_transport_success_timeout_and_oversized_body(monkeypatch):
+    httpx = pytest.importorskip("httpx")
+    import json as json_lib
+
+    real_async_client = httpx.AsyncClient
+    captured_requests: list[tuple[str, dict[str, str], dict[str, object]]] = []
+
+    def _patch_async_client(handler):
+        transport = httpx.MockTransport(handler)
+
+        def _client_factory(*args, **kwargs):
+            kwargs["transport"] = transport
+            return real_async_client(*args, **kwargs)
+
+        monkeypatch.setattr(httpx, "AsyncClient", _client_factory)
+
+    # 1. Successful zero-tool request over real httpx.AsyncClient + MockTransport
+    async def ok_handler(request):
+        body = json_lib.loads(request.content.decode("utf-8"))
+        captured_requests.append((str(request.url), dict(request.headers), body))
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"executive_summary":"ok"}'}}]},
+        )
+
+    _patch_async_client(ok_handler)
+    provider = OpenAICompatibleProvider(
+        ProviderConfig(
+            api_key="sk-test-key-000000000000",
+            model="gpt-4o-mini",
+            timeout_seconds=5.0,
+            max_output_tokens=200,
+            max_input_chars=2000,
+        )
+    )
+    response = provider.complete(ProviderRequest("sys prompt", "usr prompt"))
+    assert response.content == '{"executive_summary":"ok"}'
+    assert response.provider == "openai"
+    assert response.model == "gpt-4o-mini"
+    assert len(captured_requests) == 1
+    url, headers, payload = captured_requests[0]
+    assert url == f"{DEFAULT_OPENAI_BASE_URL}/chat/completions"
+    assert headers.get("authorization") == "Bearer sk-test-key-000000000000"
+    assert payload["temperature"] == 0
+    assert payload["max_tokens"] == 200
+    assert "tools" not in payload
+    assert "functions" not in payload
+
+    # 2. Enclosing asyncio.wait_for deadline cancels slow real httpx stream
+    cancelled = False
+
+    class SlowByteStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            nonlocal cancelled
+            yield b'{"choices":'
+            try:
+                await asyncio.sleep(5.0)
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+            yield b"[]}"
+
+    async def slow_handler(request):
+        return httpx.Response(200, stream=SlowByteStream())
+
+    _patch_async_client(slow_handler)
+    fast_timeout_provider = OpenAICompatibleProvider(
+        ProviderConfig(api_key="sk-test-key-000000000000", timeout_seconds=0.05)
+    )
+    start = time.monotonic()
+    with pytest.raises(LLMTimeoutError, match="exceeded total deadline"):
+        fast_timeout_provider.complete(ProviderRequest("sys", "usr"))
+    elapsed = time.monotonic() - start
+    assert cancelled is True
+    assert elapsed < 1.0
+
+    # 3. Oversized streaming HTTP body aborts mid-stream over real httpx.AsyncClient
+    chunks_yielded = 0
+
+    class OversizedByteStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            nonlocal chunks_yielded
+            for _ in range(10):
+                chunks_yielded += 1
+                yield b"x" * 16_384
+
+    async def oversized_handler(request):
+        return httpx.Response(200, stream=OversizedByteStream())
+
+    _patch_async_client(oversized_handler)
+    with pytest.raises(LLMResponseError, match="exceeds maximum size"):
+        provider.complete(ProviderRequest("sys", "usr"))
+    assert chunks_yielded < 10

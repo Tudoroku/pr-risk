@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import html
+import re
 from typing import TYPE_CHECKING
 
 from pr_risk.config import ConfigSource
@@ -272,12 +274,26 @@ def _cited_claim_lines(
     return lines
 
 
+_MARKDOWN_ESCAPE_RE = re.compile(r"([`*_\[\]()!~|#@])")
+_AUTOLINK_SCHEME_RE = re.compile(r"://")
+_AUTOLINK_WWW_RE = re.compile(r"(?i)\b(www)\.")
+
+
 def _sanitize_markdown_inline(text: str) -> str:
-    return " ".join(text.splitlines()).strip()
+    sanitized = " ".join(text.splitlines()).strip()
+    sanitized = sanitized.encode("utf-8", errors="replace").decode("utf-8")
+    sanitized = sanitized.replace("\\", "\\\\")
+    sanitized = html.escape(sanitized, quote=False)
+    sanitized = _MARKDOWN_ESCAPE_RE.sub(r"\\\1", sanitized)
+    sanitized = _AUTOLINK_SCHEME_RE.sub(r"\\://", sanitized)
+    sanitized = _AUTOLINK_WWW_RE.sub(r"\1\\.", sanitized)
+    return sanitized
 
 
 def _sanitize_code_token(text: str) -> str:
-    return _sanitize_markdown_inline(text).replace("`", "'")
+    sanitized = " ".join(text.splitlines()).strip()
+    sanitized = sanitized.encode("utf-8", errors="replace").decode("utf-8")
+    return sanitized.replace("`", "'")
 
 
 def _format_test_status(execution_result: ExecutionResult) -> str:

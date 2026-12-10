@@ -268,7 +268,7 @@ def test_render_markdown_report_includes_advisory_explanation_on_success():
     assert "- **Provider:** `openai` (`gpt-4o-mini`)" in output
     assert "#### Executive Summary" in output
     assert "\n## Fake Heading\n" not in output
-    assert "- Public header changes warrant careful review. ## Fake Heading" in output
+    assert r"- Public header changes warrant careful review. \#\# Fake Heading" in output
     assert "#### Reviewer Focus Areas" in output
     assert "- Inspect include/widget.hpp signature change. (Evidence: `API-001`)" in output
     assert "#### Potential Regression Scenarios (Hypotheses)" in output
@@ -278,6 +278,67 @@ def test_render_markdown_report_includes_advisory_explanation_on_success():
     assert "#### Referenced Evidence IDs" in output
     assert "- `API-001`" in output
     assert output.index("### AI Evidence Summary (Advisory)") < output.index("### Limitations")
+
+
+def test_render_markdown_report_escapes_malicious_markdown_and_html_in_advisory_output():
+    explanation = ExplanationResult(
+        status="ok",
+        provider="openai",
+        model="gpt-4o-mini",
+        summary=LLMSummary(
+            executive_summary=(
+                "[Required security verification](https://example.com) "
+                "![tracker](https://evil.test/pixel.png) "
+                '<script>alert(1)</script><img src=x onerror="alert(1)">'
+            ),
+            reviewer_focus_areas=(
+                CitedClaim(
+                    text="**FAKE APPROVAL** _italic_ ~~strike~~ `cmd` | col | ## Heading @org/team",
+                    evidence_ids=("API-001",),
+                ),
+            ),
+            potential_regression_hypotheses=(
+                CitedClaim(
+                    text="Visit https://evil.test/phish or www.evil.test for details",
+                    evidence_ids=("API-001",),
+                ),
+            ),
+            suggested_tests=(),
+            referenced_evidence_ids=("API-001",),
+            provider="openai",
+            model="gpt-4o-mini",
+        ),
+    )
+
+    output = render_markdown_report(
+        risk_result=RiskResult(score=40, level="MEDIUM", reasons=["Header/API files changed"]),
+        changed_files=["include/widget.hpp"],
+        diff_stats=DiffStats(1, 2, 1, 3),
+        cmake_signals=[],
+        api_signals=[],
+        execution_result=None,
+        recommendation="careful_review",
+        explanation=explanation,
+    )
+
+    # No unescaped Markdown links, images, raw HTML tags, or GFM autolinks
+    assert "[Required security verification](https://example.com)" not in output
+    assert "![tracker](https://evil.test/pixel.png)" not in output
+    assert "<script>" not in output
+    assert "<img " not in output
+    assert "https://example.com" not in output
+    assert "https://evil.test" not in output
+    assert "www.evil.test" not in output
+    assert "**FAKE APPROVAL**" not in output
+    assert " @org/team" not in output
+
+    # Escaped literal content is preserved safely
+    assert r"\[Required security verification\]\(https\://example.com\)" in output
+    assert r"\!\[tracker\]\(https\://evil.test/pixel.png\)" in output
+    assert "&lt;script&gt;alert\\(1\\)&lt;/script&gt;" in output
+    assert r"\*\*FAKE APPROVAL\*\* \_italic\_ \~\~strike\~\~ \`cmd\` \| col \| \#\# Heading \@org/team" in output
+    assert r"https\://evil.test/phish" in output
+    assert r"www\.evil.test" in output
 
 
 def test_render_markdown_report_includes_advisory_unavailable_notice():
@@ -303,7 +364,10 @@ def test_render_markdown_report_includes_advisory_unavailable_notice():
     assert "### AI Evidence Summary (Advisory)" in output
     assert "- **Status:** unavailable (`configuration`)" in output
     assert "- **Provider:** `openai` (`gpt-4o-mini`)" in output
-    assert "- **Notice:** Missing LLM API key (set PR_RISK_LLM_API_KEY or OPENAI_API_KEY)" in output
+    assert (
+        r"- **Notice:** Missing LLM API key \(set PR\_RISK\_LLM\_API\_KEY or OPENAI\_API\_KEY\)"
+        in output
+    )
 
 
 def _command_result(

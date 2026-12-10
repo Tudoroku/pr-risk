@@ -342,6 +342,38 @@ def test_parse_and_validate_summary_rejects_deeply_nested_json_array_payload():
         )
 
 
+def test_parse_and_validate_summary_rejects_unpaired_unicode_surrogates():
+    escaped_surrogate_json = (
+        '{"executive_summary":"Summary with bad \\ud800 surrogate",'
+        '"reviewer_focus_areas":[],'
+        '"potential_regression_hypotheses":[],'
+        '"suggested_tests":[],'
+        '"referenced_evidence_ids":[]}'
+    )
+    with pytest.raises(LLMResponseError, match="invalid Unicode"):
+        parse_and_validate_summary(
+            escaped_surrogate_json,
+            valid_evidence_ids=set(),
+            provider="stub",
+            model="stub-1",
+        )
+
+    raw_surrogate_json = (
+        '{"executive_summary":"Bad \ud800 raw",'
+        '"reviewer_focus_areas":[],'
+        '"potential_regression_hypotheses":[],'
+        '"suggested_tests":[],'
+        '"referenced_evidence_ids":[]}'
+    )
+    with pytest.raises(LLMResponseError, match="invalid Unicode"):
+        parse_and_validate_summary(
+            raw_surrogate_json,
+            valid_evidence_ids=set(),
+            provider="stub",
+            model="stub-1",
+        )
+
+
 def test_generate_evidence_summary_inherits_provider_config_budgets():
     risk_result, changed_files, stats, execution = _sample_analysis()
     captured = {}

@@ -292,6 +292,10 @@ def parse_and_validate_summary(
     model: str,
     strict_evidence_ids: bool = True,
 ) -> LLMSummary:
+    _reject_invalid_unicode(raw_content, "LLM output")
+    _reject_invalid_unicode(provider, "LLM provider name")
+    _reject_invalid_unicode(model, "LLM model name")
+
     cleaned = raw_content.strip()
     fence_match = _CODE_FENCE_RE.match(cleaned)
     if fence_match is not None:
@@ -604,7 +608,8 @@ def _command_status(command_result: CommandResult | None) -> str:
 
 def _sanitize_untrusted_text(text: str, max_len: int) -> str:
     """Apply best-effort sanitization to untrusted repository text."""
-    sanitized = _CONTROL_CHARS_RE.sub(" ", text)
+    sanitized = text.encode("utf-8", errors="replace").decode("utf-8")
+    sanitized = _CONTROL_CHARS_RE.sub(" ", sanitized)
     sanitized = _DELIMITER_ESCAPE_RE.sub("[untrusted_pr_evidence]", sanitized)
     for pattern in _BEST_EFFORT_SECRET_PATTERNS:
         sanitized = pattern.sub("[REDACTED]", sanitized)
@@ -612,6 +617,13 @@ def _sanitize_untrusted_text(text: str, max_len: int) -> str:
     if len(sanitized) > max_len:
         return sanitized[: max_len - 3].rstrip() + "..."
     return sanitized
+
+
+def _reject_invalid_unicode(text: str, context: str) -> None:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise LLMResponseError(f"{context} contains invalid Unicode (unpaired surrogate)") from exc
 
 
 def _compact_json(payload: dict[str, Any]) -> str:
@@ -622,6 +634,7 @@ def _require_non_empty_string(data: dict[str, Any], key: str, *, max_len: int) -
     value = data.get(key)
     if not isinstance(value, str) or not value.strip():
         raise LLMResponseError(f"LLM output field '{key}' must be a non-empty string")
+    _reject_invalid_unicode(value, f"LLM output field '{key}'")
     cleaned = " ".join(_CONTROL_CHARS_RE.sub(" ", value).split())
     if not cleaned:
         raise LLMResponseError(f"LLM output field '{key}' must be a non-empty string")
@@ -649,6 +662,7 @@ def _require_evidence_id_list(
     for entry in value:
         if not isinstance(entry, str) or not entry.strip():
             raise LLMResponseError(f"LLM output field '{key}' must contain non-empty strings")
+        _reject_invalid_unicode(entry, f"LLM output field '{key}'")
         ref_id = entry.strip()
         if ref_id not in valid_evidence_ids:
             invalid_ids.append(ref_id)

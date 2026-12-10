@@ -177,16 +177,16 @@ def _print_explanation(console: Console, explanation: ExplanationResult) -> None
         soft_wrap=True,
     )
     if explanation.status != "ok" or explanation.summary is None:
-        error_type = explanation.error_type or "error"
+        error_type = _safe_utf8(explanation.error_type or "error")
         console.print(f"- Status: unavailable ({error_type})", markup=False, soft_wrap=True)
         if explanation.provider and explanation.model:
             console.print(
-                f"- Provider: {explanation.provider} ({explanation.model})",
+                f"- Provider: {_safe_utf8(explanation.provider)} ({_safe_utf8(explanation.model)})",
                 markup=False,
                 soft_wrap=True,
             )
         console.print(
-            f"- Notice: {explanation.error or 'Advisory AI summary unavailable.'}",
+            f"- Notice: {_safe_utf8(explanation.error or 'Advisory AI summary unavailable.')}",
             markup=False,
             soft_wrap=True,
         )
@@ -194,12 +194,12 @@ def _print_explanation(console: Console, explanation: ExplanationResult) -> None
 
     summary = explanation.summary
     console.print(
-        f"Provider: {summary.provider} ({summary.model})",
+        f"Provider: {_safe_utf8(summary.provider)} ({_safe_utf8(summary.model)})",
         markup=False,
         soft_wrap=True,
     )
     console.print("Executive Summary:")
-    console.print(f"- {summary.executive_summary}", markup=False, soft_wrap=True)
+    console.print(f"- {_safe_utf8(summary.executive_summary)}", markup=False, soft_wrap=True)
 
     console.print("Reviewer Focus Areas:")
     _print_cited_claims(console, summary.reviewer_focus_areas)
@@ -211,8 +211,9 @@ def _print_explanation(console: Console, explanation: ExplanationResult) -> None
     _print_cited_claims(console, summary.suggested_tests)
 
     if summary.referenced_evidence_ids:
+        refs = ", ".join(_safe_utf8(ref_id) for ref_id in summary.referenced_evidence_ids)
         console.print(
-            f"Referenced Evidence IDs: {', '.join(summary.referenced_evidence_ids)}",
+            f"Referenced Evidence IDs: {refs}",
             markup=False,
             soft_wrap=True,
         )
@@ -231,8 +232,16 @@ def _print_cited_claims(
         return
 
     for claim in claims:
-        refs = f" [{', '.join(claim.evidence_ids)}]" if claim.evidence_ids else ""
-        console.print(f"- {prefix}{claim.text}{refs}", markup=False, soft_wrap=True)
+        refs = (
+            f" [{', '.join(_safe_utf8(ref_id) for ref_id in claim.evidence_ids)}]"
+            if claim.evidence_ids
+            else ""
+        )
+        console.print(f"- {prefix}{_safe_utf8(claim.text)}{refs}", markup=False, soft_wrap=True)
+
+
+def _safe_utf8(text: str) -> str:
+    return text.encode("utf-8", errors="replace").decode("utf-8")
 
 
 def _format_test_status(execution_result: ExecutionResult) -> str:
