@@ -1,7 +1,7 @@
 from pr_risk.config import ConfigSource
 from pr_risk.diff_stats import DiffStats
 from pr_risk.git_diff import DiffMetadata
-from pr_risk.risk import RiskResult
+from pr_risk.risk import EvidenceItem, RiskResult
 from pr_risk.runner import CommandResult, ExecutionResult
 
 
@@ -41,6 +41,9 @@ def render_markdown_report(
     lines.extend(["", "### Reasons"])
 
     lines.extend(_bullet_list(risk_result.reasons, "_None._"))
+    if risk_result.evidence:
+        lines.extend(["", "### Evidence"])
+        lines.extend(_evidence_lines(risk_result.evidence))
     lines.extend(["", "### Changed Files"])
     lines.extend(_bullet_list(changed_files, "_No changed files._"))
     lines.extend(["", "### Diff Stats"])
@@ -99,6 +102,34 @@ def _format_config_source(config_source: ConfigSource) -> str:
     if details:
         parts.append(f"({', '.join(details)})")
     return " ".join(parts)
+
+
+def _evidence_lines(evidence: list[EvidenceItem]) -> list[str]:
+    lines = [
+        "| ID | Rule | Points | Confidence | Location | Observation |",
+        "| --- | --- | ---: | --- | --- | --- |",
+    ]
+    for item in evidence:
+        location = _format_evidence_location(item)
+        location_cell = f"`{_escape_table_cell(location)}`" if location else "—"
+        observation_cell = _escape_table_cell(item.observation)
+        lines.append(
+            f"| `{item.id}` | `{item.rule}` | +{item.points} | {item.confidence} | {location_cell} | {observation_cell} |"
+        )
+    return lines
+
+
+def _format_evidence_location(item: EvidenceItem) -> str:
+    if not item.file:
+        return ""
+    if item.lines:
+        lines_text = ",".join(str(line) for line in item.lines)
+        return f"{item.file}:{lines_text}"
+    return item.file
+
+
+def _escape_table_cell(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ")
 
 
 def _format_recommendation(recommendation: str) -> str:

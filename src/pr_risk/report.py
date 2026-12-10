@@ -6,7 +6,7 @@ from pr_risk.config import ConfigSource
 from pr_risk.diff_stats import DiffStats
 from pr_risk.git_diff import DiffMetadata
 from pr_risk.recommendation import recommend_review
-from pr_risk.risk import RiskResult
+from pr_risk.risk import EvidenceItem, RiskResult
 from pr_risk.runner import CommandResult, ExecutionResult
 
 _RECOMMENDATION_MESSAGES = {
@@ -44,6 +44,8 @@ def print_report(
     console.print("Reasons:")
     for reason in risk.reasons:
         console.print(f"- {reason}")
+    if risk.evidence:
+        _print_evidence(console, risk.evidence)
     _print_patch_signals(console, cmake_signals or [], api_signals or [])
     if execution_result is not None:
         _print_execution_checks(console, execution_result)
@@ -78,6 +80,27 @@ def _format_config_source(config_source: ConfigSource) -> str:
     if not details:
         return config_source.kind
     return f"{config_source.kind} ({', '.join(details)})"
+
+
+def _print_evidence(console: Console, evidence: list[EvidenceItem]) -> None:
+    console.print("Evidence:")
+    for item in evidence:
+        location = _format_evidence_location(item)
+        suffix = f" [{location}]" if location else ""
+        console.print(
+            f"- [{item.id}] (+{item.points}, {item.confidence}) {item.observation}{suffix}",
+            markup=False,
+            soft_wrap=True,
+        )
+
+
+def _format_evidence_location(item: EvidenceItem) -> str:
+    if not item.file:
+        return ""
+    if item.lines:
+        lines_text = ",".join(str(line) for line in item.lines)
+        return f"{item.file}:{lines_text}"
+    return item.file
 
 
 def _print_recommendation(

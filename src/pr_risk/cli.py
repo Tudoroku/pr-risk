@@ -128,6 +128,8 @@ def _run_analyze(
     stats = diff_stats.parse_numstat(numstat_text)
     cmake_signals = cmake_analysis.analyze_cmake_changes(patch_text)
     api_signals = api_change.analyze_api_changes(patch_text)
+    cmake_signal_details = cmake_analysis.analyze_cmake_change_details(patch_text)
+    api_signal_details = api_change.analyze_api_change_details(patch_text)
     execution_result = None
     repo_path = Path(repo)
 
@@ -166,6 +168,12 @@ def _run_analyze(
             print(f"error: {exc}", file=sys.stderr)
             return 1
 
+    risk_kwargs: dict[str, object] = {}
+    if cmake_signals and cmake_signal_details:
+        risk_kwargs["cmake_signal_details"] = cmake_signal_details
+    if api_signals and api_signal_details:
+        risk_kwargs["api_signal_details"] = api_signal_details
+
     result = risk.calculate_risk(
         changed_files,
         stats,
@@ -173,6 +181,7 @@ def _run_analyze(
         api_signals,
         execution_result=execution_result,
         policy=policy,
+        **risk_kwargs,
     )
 
     include_config_source = diff_metadata is not None or config_source.kind in {"file", "git-ref"}
@@ -265,6 +274,7 @@ def _json_report(
         "changed_files": changed_files,
         "diff_stats": asdict(stats),
         "reasons": result.reasons,
+        "evidence": [_json_evidence_item(item) for item in result.evidence],
         "patch_signals": {
             "cmake": cmake_signals,
             "api": api_signals,
@@ -277,6 +287,19 @@ def _json_report(
             metadata["config_source"] = asdict(config_source)
         payload["metadata"] = metadata
     return payload
+
+
+def _json_evidence_item(item: risk.EvidenceItem) -> dict[str, object]:
+    return {
+        "id": item.id,
+        "rule": item.rule,
+        "category": item.category,
+        "file": item.file,
+        "lines": list(item.lines),
+        "observation": item.observation,
+        "points": item.points,
+        "confidence": item.confidence,
+    }
 
 
 def _json_execution(

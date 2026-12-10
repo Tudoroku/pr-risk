@@ -217,6 +217,7 @@ def test_analyze_format_json_prints_valid_json(monkeypatch, capsys):
             "binary_files_changed": 0,
         },
         "reasons": ["Source implementation files changed"],
+        "evidence": [],
         "patch_signals": {
             "cmake": ["Link dependencies changed"],
             "api": [],
@@ -1901,3 +1902,75 @@ def test_analyze_resolves_commit_metadata_once_and_reuses_immutable_shas(monkeyp
     for diff_cmd in diff_calls:
         assert diff_cmd[-3:] == [merge_base_sha, head_sha, "--"]
     assert payload["metadata"]["config_source"]["commit_sha"] == base_sha
+
+
+@pytest.mark.parametrize("output_format", ["json", "text", "markdown"])
+def test_analyze_emits_structured_evidence_with_files_lines_and_points(tmp_path, capsys, output_format):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for cmd in (
+        ["init", "-b", "main"],
+        ["config", "user.email", "test@example.com"],
+        ["config", "user.name", "Test User"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True, capture_output=True)
+
+    (repo / "CMakeLists.txt").write_text("cmake_minimum_required(VERSION 3.20)\n", encoding="utf-8")
+    (repo / "include").mkdir()
+    (repo / "include" / "widget.hpp").write_text("#pragma once\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "initial"], check=True, capture_output=True)
+
+    subprocess.run(["git", "-C", str(repo), "checkout", "-b", "api-change"], check=True, capture_output=True)
+    (repo / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.20)\ntarget_link_libraries(app PRIVATE core)\n",
+        encoding="utf-8",
+    )
+    (repo / "include" / "widget.hpp").write_text(
+        "#pragma once\nclass Widget;\nint compute(int value);\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "update cmake and header"], check=True, capture_output=True)
+
+    exit_code = cli.app(
+        [
+            "analyze",
+            "--repo",
+            str(repo),
+            "--base",
+            "main",
+            "--diff-mode",
+            "merge-base",
+            "--format",
+            output_format,
+        ]
+    )
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert captured.err == ""
+
+    if output_format == "json":
+        payload = json.loads(captured.out)
+        evidence = payload["evidence"]
+        assert len(evidence) >= 6
+        assert min(sum(item["points"] for item in evidence), 100) == payload["score"]
+        by_rule = {item["rule"]: item for item in evidence}
+        assert by_rule["cmake_patch_signals"]["file"] == "CMakeLists.txt"
+        assert by_rule["cmake_patch_signals"]["lines"] == [2]
+        assert by_rule["cmake_patch_signals"]["points"] == 15
+        assert by_rule["sensitive_cmake_patch_signals"]["points"] == 20
+        assert by_rule["api_patch_signals"]["file"] == "include/widget.hpp"
+        assert by_rule["api_patch_signals"]["lines"] == [2, 3]
+        assert by_rule["api_patch_signals"]["points"] == 15
+        assert by_rule["api_patch_signals"]["confidence"] == "heuristic"
+    elif output_format == "markdown":
+        assert "### Evidence" in captured.out
+        assert "`CMakeLists.txt:2`" in captured.out
+        assert "`include/widget.hpp:2,3`" in captured.out
+    else:
+        assert "Evidence:" in captured.out
+        assert "[CMakeLists.txt:2]" in captured.out
+        assert "[include/widget.hpp:2,3]" in captured.out

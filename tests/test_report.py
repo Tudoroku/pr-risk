@@ -2,7 +2,7 @@ from pr_risk.config import ConfigSource
 from pr_risk.diff_stats import DiffStats
 from pr_risk.git_diff import DiffMetadata
 from pr_risk.report import print_report
-from pr_risk.risk import RiskResult
+from pr_risk.risk import EvidenceItem, RiskResult
 from pr_risk.runner import CommandResult, ExecutionResult
 
 
@@ -315,6 +315,43 @@ def test_print_report_outputs_analysis_metadata_when_provided(capsys):
     assert f"- Head: HEAD ({'b' * 40})" in output
     assert f"- Merge base: {'c' * 40}" in output
     assert f"- Config source: git-ref (origin/main:.pr-risk.toml, {'a' * 40})" in output
+
+
+def test_print_report_outputs_structured_evidence_when_present(capsys):
+    risk = RiskResult(
+        score=40,
+        level="MEDIUM",
+        reasons=["Header/API files changed", "API-like header changes detected"],
+        evidence=[
+            EvidenceItem(
+                id="API-001",
+                rule="header_api_files_changed",
+                category="api",
+                file="include/widget.hpp",
+                lines=(),
+                observation="Header/API files changed (include/widget.hpp)",
+                points=25,
+                confidence="deterministic",
+            ),
+            EvidenceItem(
+                id="API-002",
+                rule="api_patch_signals",
+                category="api",
+                file="include/widget.hpp",
+                lines=(42, 48),
+                observation="API-like header change detected in include/widget.hpp (function)",
+                points=15,
+                confidence="heuristic",
+            ),
+        ],
+    )
+
+    print_report(["include/widget.hpp"], risk)
+
+    output = capsys.readouterr().out
+    assert "Evidence:" in output
+    assert "- [API-001] (+25, deterministic) Header/API files changed (include/widget.hpp) [include/widget.hpp]" in output
+    assert "- [API-002] (+15, heuristic) API-like header change detected in include/widget.hpp (function) [include/widget.hpp:42,48]" in output
 
 
 def _command_result(

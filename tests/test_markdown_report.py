@@ -2,7 +2,7 @@ from pr_risk.config import ConfigSource
 from pr_risk.diff_stats import DiffStats
 from pr_risk.git_diff import DiffMetadata
 from pr_risk.markdown_report import render_markdown_report
-from pr_risk.risk import RiskResult
+from pr_risk.risk import EvidenceItem, RiskResult
 from pr_risk.runner import CommandResult, ExecutionResult
 
 
@@ -160,6 +160,60 @@ def test_render_markdown_report_includes_analysis_metadata_when_provided():
     assert f"- Head: `HEAD` (`{'b' * 40}`)" in output
     assert f"- Merge base: `{'c' * 40}`" in output
     assert f"- Config source: `git-ref` (`origin/main:.pr-risk.toml`, `{'a' * 40}`)" in output
+
+
+def test_render_markdown_report_includes_structured_evidence_table():
+    output = render_markdown_report(
+        risk_result=RiskResult(
+            score=40,
+            level="MEDIUM",
+            reasons=["Header/API files changed", "API-like header changes detected"],
+            evidence=[
+                EvidenceItem(
+                    id="API-001",
+                    rule="header_api_files_changed",
+                    category="api",
+                    file="include/widget.hpp",
+                    lines=(),
+                    observation="Header/API files changed (include/widget.hpp)",
+                    points=25,
+                    confidence="deterministic",
+                ),
+                EvidenceItem(
+                    id="API-002",
+                    rule="api_patch_signals",
+                    category="api",
+                    file="include/widget.hpp",
+                    lines=(42, 48),
+                    observation="API-like header change detected in include/widget.hpp (function)",
+                    points=15,
+                    confidence="heuristic",
+                ),
+                EvidenceItem(
+                    id="TEST-001",
+                    rule="missing_tests",
+                    category="tests",
+                    file=None,
+                    lines=(),
+                    observation="No test files changed",
+                    points=0,
+                    confidence="heuristic",
+                ),
+            ],
+        ),
+        changed_files=["include/widget.hpp"],
+        diff_stats=DiffStats(1, 2, 0, 2),
+        cmake_signals=[],
+        api_signals=["API-like header change detected in include/widget.hpp"],
+        execution_result=None,
+        recommendation="careful_review",
+    )
+
+    assert "### Evidence" in output
+    assert "| ID | Rule | Points | Confidence | Location | Observation |" in output
+    assert "| `API-001` | `header_api_files_changed` | +25 | deterministic | `include/widget.hpp` | Header/API files changed (include/widget.hpp) |" in output
+    assert "| `API-002` | `api_patch_signals` | +15 | heuristic | `include/widget.hpp:42,48` | API-like header change detected in include/widget.hpp (function) |" in output
+    assert "| `TEST-001` | `missing_tests` | +0 | heuristic | — | No test files changed |" in output
 
 
 def _command_result(
