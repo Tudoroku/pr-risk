@@ -56,11 +56,14 @@ trusted target branch instead of the PR checkout so a PR cannot weaken its own
 policy weights, thresholds, or CI settings. Local runs continue to default to
 `--diff-mode working-tree` (`git diff BASE`).
 
-`--format markdown` writes the report to stdout. `tee` both shows it in the job
-log and appends it to `GITHUB_STEP_SUMMARY`, which GitHub renders on the run
-summary page. Writing a summary requires no API call or additional token.
-Explicit `shell: bash` enables `pipefail`, preserving analysis failures through
-the pipeline to `tee`.
+`--format markdown` writes the report to stdout, including the deterministic
+risk score (`score` and `uncapped_score` when capped), recommendation, reasons,
+structured `Evidence` table (`ID`, `Kind`, `Rule`, `Points`, `Confidence`,
+`Location`, `Observation`), changed files, diff stats, and patch signals. `tee`
+both shows it in the job log and appends it to `GITHUB_STEP_SUMMARY`, which
+GitHub renders on the run summary page. Writing a summary requires no API call
+or additional token. Explicit `shell: bash` enables `pipefail`, preserving
+analysis failures through the pipeline to `tee`.
 
 ## CI thresholds and exit codes
 
@@ -193,6 +196,54 @@ build images automatically. CLI `--executor docker` overrides the executor,
 but does not supply or replace the image configuration. Failed or timed-out
 checks contribute to the existing execution-aware risk score; `--ci` applies
 the risk threshold to that final score.
+
+## Optional advisory AI evidence summaries (`--explain`)
+
+Starting in `v0.9.0`, `pr-risk` can optionally append a non-authoritative
+`AI Evidence Summary (Advisory)` section grounded in the deterministic
+`evidence` items. This feature is off by default and requires installing the
+`[llm]` extra (`httpx`) plus setting an API key secret:
+
+```yaml
+- name: Install pr-risk with optional LLM support
+  run: >-
+    python -m pip install
+    "pr-risk[llm] @ git+https://github.com/Tudoroku/pr-risk.git@v0.9.0"
+- name: Write Markdown summary with advisory explanation
+  shell: bash
+  env:
+    PR_RISK_LLM_API_KEY: ${{ secrets.PR_RISK_LLM_API_KEY }}
+    # Optional overrides:
+    # PR_RISK_LLM_MODEL: gpt-4o-mini
+    # PR_RISK_LLM_BASE_URL: https://api.openai.com/v1
+    # PR_RISK_LLM_TIMEOUT: "20"
+  run: >-
+    pr-risk analyze --repo . --base "origin/${{ github.base_ref }}"
+    --diff-mode merge-base --config-ref "origin/${{ github.base_ref }}"
+    --format markdown --explain | tee -a "$GITHUB_STEP_SUMMARY"
+```
+
+Privacy, security, and CI guarantees for `--explain`:
+
+- **Minimized data only:** `pr-risk` sends only a minimized JSON payload
+  containing the deterministic score/level/recommendation, diff stats, sanitized
+  changed file paths, prioritized structured `evidence` items, and high-level
+  execution status (`passed`/`failed`/`timed_out`/`skipped`). It never sends raw
+  repository source code, raw unified diffs, configured build/test command
+  strings, or captured build/test stdout/stderr.
+- **Advisory and CI-invariant:** `--explain` never modifies `score`,
+  `uncapped_score`, `level`, `recommendation`, `evidence`, or `--ci --fail-on`
+  exit status. Requests pass zero tools to the model, and every claim must cite
+  valid deterministic evidence IDs.
+- **Graceful fallback (including fork PRs):** On `pull_request` events from
+  forks, GitHub withholds repository secrets, so `PR_RISK_LLM_API_KEY` is empty.
+  `pr-risk` degrades cleanly: it still emits the full deterministic report with
+  an `unavailable` advisory notice and preserves the deterministic exit code.
+  Never use `pull_request_target` to expose API keys to untrusted PRs.
+- **Endpoint key scoping:** `OPENAI_API_KEY` is used as a fallback only for the
+  default `https://api.openai.com/v1` endpoint. For custom OpenAI-compatible
+  endpoints (`PR_RISK_LLM_BASE_URL`), set `PR_RISK_LLM_API_KEY` explicitly;
+  non-loopback endpoints must use `https://`.
 
 ## References
 

@@ -79,6 +79,12 @@ Important boundary:
 - Do not change recommendation policy unless explicitly asked.
 - Do not print or serialize captured build/test stdout or stderr in any format.
 
+## Structured Evidence & Optional LLM Summaries
+
+Every deterministic scoring contribution in `risk.py` emits an `EvidenceItem` (`id`, `kind`, `rule`, `category`, `file`, `old_file`, `old_lines`, `new_lines`, `observation`, `points`, `confidence`, `related_ids`), and `RiskResult.uncapped_score` equals `sum(item.points for item in evidence)` while `score = min(uncapped_score, 100)`. Evidence IDs use stable zero-padded prefixes (`CMAKE-NNN`, `API-NNN`, `SRC-NNN`, `DIR-NNN`, `TEST-NNN`, `DIFF-NNN`, `EXEC-NNN`). Granular patch matches use `kind="observation"` (`points=0`) linked via `related_ids` from their `kind="scoring"` items.
+
+`--explain` is opt-in, requires the optional `pr-risk[llm]` extra (`httpx>=0.27`), and imports `llm_summary.py` lazily only when requested. Outbound prompts are strictly minimized to structured evidence metadata wrapped in `<untrusted_pr_evidence>` delimiters (never raw source code, raw diffs, command strings, build/test stdout/stderr, or secrets) and pass zero tools. Provider configuration reads `PR_RISK_LLM_PROVIDER`, `PR_RISK_LLM_MODEL`, `PR_RISK_LLM_BASE_URL`, `PR_RISK_LLM_API_KEY`, `PR_RISK_LLM_TIMEOUT`, `PR_RISK_LLM_MAX_TOKENS`, and `PR_RISK_LLM_MAX_INPUT_CHARS` (falling back to `OPENAI_API_KEY` only for the official `https://api.openai.com/v1` endpoint). Any configuration, network, timeout, or validation failure degrades gracefully to `ExplanationResult(status="unavailable", ...)` without altering deterministic report fields or CI exit status.
+
 ## Execution Safety
 
 `--run-checks` opts into running build/test commands from `.pr-risk.toml`. Local execution is the default and runs commands through the system shell without isolation. Docker execution requires a configured image and a running Docker installation. `--executor` overrides the executor selection, while Docker image and workdir settings come from the configuration.
@@ -95,10 +101,16 @@ Use `medium` to fail on `MEDIUM` or `HIGH`, `high` to fail on `HIGH`, and `never
 
 ## Commands
 
-Install:
+Install (deterministic core + tests):
 
 ```bash
 pip install -e ".[dev]"
+```
+
+Install with optional LLM extra (`httpx`):
+
+```bash
+pip install -e ".[dev,llm]"
 ```
 
 Run tests:
@@ -123,6 +135,12 @@ Run CLI Markdown output with merge-base comparison, trusted config ref, and a CI
 
 ```bash
 pr-risk analyze --repo . --base origin/main --diff-mode merge-base --config-ref origin/main --format markdown --ci --fail-on high
+```
+
+Run CLI with optional advisory AI evidence summary (requires `pr-risk[llm]` and `PR_RISK_LLM_API_KEY`; degrades gracefully if unavailable):
+
+```bash
+pr-risk analyze --repo . --base origin/main --diff-mode merge-base --explain
 ```
 
 Run configured execution checks:
