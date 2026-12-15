@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+import importlib.util
 import inspect
 import json
 import math
 import os
+import sys
 import time
 from typing import Any, Protocol
 from urllib.parse import urlparse
@@ -171,12 +173,19 @@ def validate_max_input_chars(max_input_chars: int) -> int:
 
 def validate_base_url(base_url: str) -> str:
     cleaned = base_url.strip().rstrip("/")
-    parsed = urlparse(cleaned)
-    if parsed.username is not None or parsed.password is not None:
+    try:
+        parsed = urlparse(cleaned)
+        username = parsed.username
+        password = parsed.password
+        hostname = parsed.hostname
+        _ = parsed.port
+    except ValueError as exc:
+        raise LLMConfigurationError("base_url is not a valid URL") from exc
+    if username is not None or password is not None:
         raise LLMConfigurationError("base_url must not contain embedded credentials")
     if parsed.scheme == "https" and parsed.netloc:
         return cleaned
-    if parsed.scheme == "http" and parsed.hostname in _LOOPBACK_HOSTS:
+    if parsed.scheme == "http" and hostname in _LOOPBACK_HOSTS:
         return cleaned
     raise LLMConfigurationError(
         "base_url must use https:// (or http:// only for localhost/loopback endpoints)"
@@ -487,6 +496,68 @@ def create_provider(config: ProviderConfig, *, http_client: Any = None) -> Summa
     if validated.provider == "openai":
         return OpenAICompatibleProvider(validated, http_client=http_client)
     raise LLMConfigurationError(f"Unsupported LLM provider '{validated.provider}'")
+
+
+@dataclass(frozen=True)
+class ProviderReadiness:
+    """Secret-free snapshot of optional LLM dependency and environment readiness."""
+
+    httpx_installed: bool
+    config_valid: bool
+    api_key_configured: bool
+    api_key_source: str | None = None
+    provider: str | None = None
+    model: str | None = None
+    uses_default_endpoint: bool = True
+    error: str | None = None
+
+
+def check_provider_readiness() -> ProviderReadiness:
+    """Inspect optional LLM dependency and environment config without network calls or secrets."""
+    httpx_installed = _is_httpx_installed()
+    try:
+        config = ProviderConfig.from_env()
+    except LLMConfigurationError as exc:
+        return ProviderReadiness(
+            httpx_installed=httpx_installed,
+            config_valid=False,
+            api_key_configured=False,
+            error=str(exc),
+        )
+
+    uses_default = config.base_url == DEFAULT_OPENAI_BASE_URL
+    has_primary = bool((os.environ.get("PR_RISK_LLM_API_KEY") or "").strip())
+    has_openai_fallback = bool((os.environ.get("OPENAI_API_KEY") or "").strip())
+
+    if has_primary:
+        api_key_configured = True
+        api_key_source: str | None = "PR_RISK_LLM_API_KEY"
+    elif config.provider == "openai" and uses_default and has_openai_fallback:
+        api_key_configured = True
+        api_key_source = "OPENAI_API_KEY"
+    else:
+        api_key_configured = False
+        api_key_source = None
+
+    return ProviderReadiness(
+        httpx_installed=httpx_installed,
+        config_valid=True,
+        api_key_configured=api_key_configured,
+        api_key_source=api_key_source,
+        provider=config.provider,
+        model=config.model,
+        uses_default_endpoint=uses_default,
+        error=None,
+    )
+
+
+def _is_httpx_installed() -> bool:
+    try:
+        return importlib.util.find_spec("httpx") is not None
+    except ValueError:
+        return sys.modules.get("httpx") is not None
+    except ImportError:
+        return False
 
 
 def _check_status_code(response: Any) -> None:

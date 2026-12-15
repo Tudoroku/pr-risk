@@ -5,12 +5,14 @@ import pytest
 from pr_risk.config import (
     ConfigError,
     ConfigSource,
+    ConfigValidationResult,
     DockerConfig,
     ExecutionConfig,
     load_analysis_config,
     load_analysis_config_with_source,
     load_config,
     load_policy,
+    validate_config,
 )
 from pr_risk.risk import RiskLimits, RiskPolicy, RiskThresholds, RiskWeights
 
@@ -508,3 +510,231 @@ def test_load_analysis_config_with_source_reads_git_ref_and_handles_missing_conf
     # Invalid ref raises ConfigError
     with pytest.raises(ConfigError, match="Could not read missing-ref:.pr-risk.toml"):
         load_analysis_config_with_source(repo, include_execution=False, config_ref="missing-ref")
+
+
+def test_validate_config_requires_existing_file(tmp_path):
+    result = validate_config(tmp_path)
+
+    assert isinstance(result, ConfigValidationResult)
+    assert result.valid is False
+    assert any("Config file not found" in err and "pr-risk init" in err for err in result.errors)
+
+
+def test_validate_config_accepts_full_valid_configuration(tmp_path):
+    _write_config(
+        tmp_path,
+        "[commands]\n"
+        'build = "cmake --build build"\n'
+        'test = "ctest --test-dir build --output-on-failure"\n'
+        "[execution]\n"
+        "timeout_seconds = 180\n"
+        'executor = "docker"\n'
+        "[docker]\n"
+        'image = "cpp-ci:latest"\n'
+        'workdir = "/src"\n'
+        "[ci]\n"
+        'fail_on = "high"\n'
+        "[policy.weights]\n"
+        "cmake = 30\n"
+        "[policy.thresholds]\n"
+        "medium = 35\n"
+        "high = 75\n"
+        "[policy.limits]\n"
+        "max_source_score = 20\n",
+    )
+
+    result = validate_config(tmp_path)
+
+    assert result.valid is True
+    assert result.errors == ()
+    assert result.warnings == ()
+    assert result.execution is not None
+    assert result.execution.executor == "docker"
+    assert result.execution.timeout_seconds == 180
+    assert result.execution.ci_fail_on == "high"
+    assert result.docker == DockerConfig(image="cpp-ci:latest", workdir="/src")
+    assert result.policy is not None
+    assert result.policy.weights.cmake == 30
+    assert result.policy.thresholds == RiskThresholds(35, 75)
+
+
+def test_validate_config_checks_docker_section_even_when_executor_is_local(tmp_path):
+    # Valid [docker] alongside executor = "local" is allowed and reported
+    _write_config(
+        tmp_path,
+        '[execution]\nexecutor = "local"\n[docker]\nimage = "cpp-ci:latest"\nworkdir = "/work"\n',
+    )
+    ok_result = validate_config(tmp_path)
+    assert ok_result.valid is True
+    assert ok_result.execution is not None and ok_result.execution.docker is None
+    assert ok_result.docker == DockerConfig(image="cpp-ci:latest", workdir="/work")
+
+    # Invalid [docker] alongside executor = "local" is caught
+    _write_config(
+        tmp_path,
+        '[execution]\nexecutor = "local"\n[docker]\nimage = ""\nworkdir = ""\nunknown_opt = true\n',
+    )
+    bad_result = validate_config(tmp_path)
+    assert bad_result.valid is False
+    assert any("docker.image" in err for err in bad_result.errors)
+    assert any("docker.workdir" in err for err in bad_result.errors)
+    assert any("Unknown setting docker.unknown_opt" in err for err in bad_result.errors)
+
+    # [docker] without image alongside executor = "local" emits warning but stays valid
+    _write_config(
+        tmp_path,
+        '[execution]\nexecutor = "local"\n[docker]\nworkdir = "/work"\n',
+    )
+    warn_result = validate_config(tmp_path)
+    assert warn_result.valid is True
+    assert any("without docker.image" in warn for warn in warn_result.warnings)
+
+
+def test_validate_config_rejects_unknown_sections_and_collects_multiple_errors(tmp_path):
+    _write_config(
+        tmp_path,
+        "[extra]\nfoo = 1\n"
+        "[commands]\nbuild = 123\nlint = \"clang-tidy\"\n"
+        "[execution]\ntimeout_seconds = 0\nexecutor = \"podman\"\nretries = 2\n"
+        "[ci]\nfail_on = \"low\"\nstrict = true\n"
+        "[policy.thresholds]\nmedium = 80\nhigh = 50\n",
+    )
+
+    result = validate_config(tmp_path)
+
+    assert result.valid is False
+    assert any("Unknown top-level config section 'extra'" in err for err in result.errors)
+    assert any("Unknown setting commands.lint" in err for err in result.errors)
+    assert any("Command build must be a string" in err for err in result.errors)
+    assert any("execution.timeout_seconds" in err for err in result.errors)
+    assert any("execution.executor" in err for err in result.errors)
+    assert any("Unknown setting execution.retries" in err for err in result.errors)
+    assert any("ci.fail_on" in err for err in result.errors)
+    assert any("Unknown setting ci.strict" in err for err in result.errors)
+    assert any("medium < high" in err for err in result.errors)
+
+
+def test_validate_config_supports_explicit_file_and_git_ref(tmp_path):
+    import subprocess
+
+    external = tmp_path / "external.toml"
+    external.write_text('[commands]\nbuild = "  "\n[ci]\nfail_on = "medium"\n', encoding="utf-8")
+    ext_result = validate_config(tmp_path, config_path=external)
+    assert ext_result.valid is True
+    assert ext_result.source == ConfigSource(kind="file", location=str(external))
+    assert any("commands.build is blank" in warn for warn in ext_result.warnings)
+
+    dir_result = validate_config(tmp_path, config_path=tmp_path)
+    assert dir_result.valid is False
+    assert any("is a directory" in err for err in dir_result.errors)
+
+    with pytest.raises(ConfigError, match="Cannot specify both"):
+        validate_config(tmp_path, config_path=external, config_ref="main")
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for cmd in (
+        ["init", "-b", "main"],
+        ["config", "user.email", "test@example.com"],
+        ["config", "user.name", "Test User"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True, capture_output=True)
+
+    (repo / "README.md").write_text("# repo\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "no config yet"], check=True, capture_output=True)
+
+    missing_at_ref = validate_config(repo, config_ref="main")
+    assert missing_at_ref.valid is False
+    assert any("Config file not found at main:.pr-risk.toml" in err for err in missing_at_ref.errors)
+
+    _write_config(repo, '[ci]\nfail_on = "high"\n')
+    subprocess.run(["git", "-C", str(repo), "add", ".pr-risk.toml"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "add config"], check=True, capture_output=True)
+
+    valid_at_ref = validate_config(repo, config_ref="main")
+    assert valid_at_ref.valid is True
+    assert valid_at_ref.source.kind == "git-ref"
+    assert valid_at_ref.source.commit_sha is not None
+
+    bad_ref = validate_config(repo, config_ref="nonexistent-ref")
+    assert bad_ref.valid is False
+    assert any("Could not read nonexistent-ref:.pr-risk.toml" in err for err in bad_ref.errors)
+
+
+def test_validate_config_handles_invalid_executor_with_docker_section(tmp_path):
+    # Invalid executor + invalid [docker] fields collects both errors
+    _write_config(
+        tmp_path,
+        '[execution]\nexecutor = "podman"\n'
+        '[docker]\nimage = ""\nworkdir = ""\nextra = 1\n',
+    )
+    res_bad = validate_config(tmp_path)
+    assert res_bad.valid is False
+    assert any("execution.executor" in err for err in res_bad.errors)
+    assert any("docker.image" in err for err in res_bad.errors)
+    assert any("docker.workdir" in err for err in res_bad.errors)
+    assert any("Unknown setting docker.extra" in err for err in res_bad.errors)
+
+    # Invalid executor + [docker] without image reports executor error and missing-image warning
+    _write_config(
+        tmp_path,
+        '[execution]\nexecutor = "podman"\n'
+        '[docker]\nworkdir = "/work"\n',
+    )
+    res_warn = validate_config(tmp_path)
+    assert res_warn.valid is False
+    assert any("execution.executor" in err for err in res_warn.errors)
+    assert any("without docker.image" in warn for warn in res_warn.warnings)
+
+
+def test_validate_config_rejects_non_table_sections_invalid_toml_and_bad_policy_values(tmp_path):
+    # Invalid TOML syntax
+    _write_config(tmp_path, "[broken\n")
+    bad_toml = validate_config(tmp_path)
+    assert bad_toml.valid is False
+    assert any("Invalid TOML" in err for err in bad_toml.errors)
+
+    # Non-table sections
+    _write_config(
+        tmp_path,
+        'policy = "bad"\n'
+        'commands = ["cmake"]\n'
+        'execution = 123\n'
+        'docker = "cpp:latest"\n'
+        "ci = true\n",
+    )
+    non_tables = validate_config(tmp_path)
+    assert non_tables.valid is False
+    for section in ("policy", "commands", "execution", "docker", "ci"):
+        assert any(f"Config section [{section}] must be a table" in err for err in non_tables.errors)
+
+    # Unknown policy subsection, non-table subsection, bool weight, and out-of-range limit
+    _write_config(
+        tmp_path,
+        "[policy]\n"
+        "extra_sub = 1\n"
+        'weights = "not-a-table"\n'
+        "[policy.thresholds]\n"
+        "medium = 0\n"
+        "unknown_thresh = 10\n"
+        "[policy.limits]\n"
+        "max_source_score = true\n"
+        "extra_limit = 5\n",
+    )
+    bad_policy = validate_config(tmp_path)
+    assert bad_policy.valid is False
+    assert any("Unknown policy setting policy.extra_sub" in err for err in bad_policy.errors)
+    assert any("Config section [policy.weights] must be a table" in err for err in bad_policy.errors)
+    assert any("policy.thresholds.medium" in err for err in bad_policy.errors)
+    assert any("Unknown policy setting policy.thresholds.unknown_thresh" in err for err in bad_policy.errors)
+    assert any("policy.limits.max_source_score" in err for err in bad_policy.errors)
+    assert any("Unknown policy setting policy.limits.extra_limit" in err for err in bad_policy.errors)
+
+    # Checkout .pr-risk.toml is a directory
+    dir_repo = tmp_path / "dir_repo"
+    dir_repo.mkdir()
+    (dir_repo / ".pr-risk.toml").mkdir()
+    dir_checkout = validate_config(dir_repo)
+    assert dir_checkout.valid is False
+    assert any("is a directory" in err for err in dir_checkout.errors)
