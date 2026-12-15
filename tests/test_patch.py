@@ -192,3 +192,87 @@ rename to src/pure_new.cpp
             old_file_path="include/old b/widget.hpp",
         ),
     ]
+
+
+def test_iter_changed_lines_copy_record_does_not_set_old_file_path():
+    patch = """diff --git a/include/api.hpp b/docs/snippet.txt
+similarity index 94%
+copy from include/api.hpp
+copy to docs/snippet.txt
+--- a/include/api.hpp
++++ b/docs/snippet.txt
+@@ -20,0 +21 @@
++int extra_fn(int y);
+diff --git a/include/api.hpp b/include/api_v2.hpp
+similarity index 94%
+copy from include/api.hpp
+copy to include/api_v2.hpp
+--- a/include/api.hpp
++++ b/include/api_v2.hpp
+@@ -20,0 +21 @@
++int extra_v2(int y);
+"""
+
+    assert list(iter_changed_lines(patch)) == [
+        PatchLine(
+            file_path="docs/snippet.txt",
+            change_type="added",
+            content="int extra_fn(int y);",
+            line_number=21,
+            old_file_path=None,
+        ),
+        PatchLine(
+            file_path="include/api_v2.hpp",
+            change_type="added",
+            content="int extra_v2(int y);",
+            line_number=21,
+            old_file_path=None,
+        ),
+    ]
+
+
+def test_iter_changed_lines_copy_with_special_paths_and_interleaved_renames():
+    patch = r"""diff --git a/include/old.hpp b/docs/moved.md
+similarity index 90%
+rename from include/old.hpp
+rename to docs/moved.md
+--- a/include/old.hpp
++++ b/docs/moved.md
+@@ -1 +1 @@
+-void old_api();
++void moved_api();
+diff --git a/include/dir b/api.hpp b/docs/dir b/copied snippet.txt
+similarity index 92%
+copy from include/dir b/api.hpp
+copy to docs/dir b/copied snippet.txt
+--- a/include/dir b/api.hpp
++++ b/docs/dir b/copied snippet.txt
+@@ -10,0 +11 @@
++void copied_decl();
+diff --git "a/include/tab\tapi.hpp" "b/docs/tab\tcopy.txt"
+similarity index 95%
+copy from "include/tab\tapi.hpp"
+copy to "docs/tab\tcopy.txt"
+--- "a/include/tab\tapi.hpp"
++++ "b/docs/tab\tcopy.txt"
+@@ -1,0 +2 @@
++void quoted_copy();
+diff --git a/include/after.hpp b/docs/after.md
+similarity index 90%
+rename from include/after.hpp
+rename to docs/after.md
+--- a/include/after.hpp
++++ b/docs/after.md
+@@ -3 +3 @@
+-void before_rename();
++void after_rename();
+"""
+
+    assert list(iter_changed_lines(patch)) == [
+        PatchLine("docs/moved.md", "removed", "void old_api();", line_number=1, old_file_path="include/old.hpp"),
+        PatchLine("docs/moved.md", "added", "void moved_api();", line_number=1, old_file_path="include/old.hpp"),
+        PatchLine("docs/dir b/copied snippet.txt", "added", "void copied_decl();", line_number=11, old_file_path=None),
+        PatchLine("docs/tab\tcopy.txt", "added", "void quoted_copy();", line_number=2, old_file_path=None),
+        PatchLine("docs/after.md", "removed", "void before_rename();", line_number=3, old_file_path="include/after.hpp"),
+        PatchLine("docs/after.md", "added", "void after_rename();", line_number=3, old_file_path="include/after.hpp"),
+    ]

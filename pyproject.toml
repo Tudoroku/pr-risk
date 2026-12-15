@@ -29,6 +29,8 @@ dependencies = [
 dev = [
     "jsonschema>=4.20",
     "pytest",
+    "markdown-it-py",
+    "linkify-it-py",
 ]
 llm = [
     "httpx>=0.27",
