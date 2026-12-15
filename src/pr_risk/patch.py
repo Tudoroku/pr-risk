@@ -29,6 +29,7 @@ class PatchLine:
 def iter_changed_lines(patch_text: str) -> Iterable[PatchLine]:
     current_file = ""
     old_file = ""
+    is_copy = False
     in_hunk = False
     old_line: int | None = None
     new_line: int | None = None
@@ -36,6 +37,7 @@ def iter_changed_lines(patch_text: str) -> Iterable[PatchLine]:
     for line in patch_text.splitlines():
         if line.startswith("diff --git "):
             old_file, current_file = _parse_diff_git_paths(line)
+            is_copy = False
             in_hunk = False
             old_line = None
             new_line = None
@@ -54,6 +56,11 @@ def iter_changed_lines(patch_text: str) -> Iterable[PatchLine]:
                 old_file = _unquote_git_path(line[len("rename from ") :])
             elif line.startswith("rename to "):
                 current_file = _unquote_git_path(line[len("rename to ") :])
+            elif line.startswith("copy from "):
+                is_copy = True
+            elif line.startswith("copy to "):
+                is_copy = True
+                current_file = _unquote_git_path(line[len("copy to ") :])
             elif line.startswith("--- "):
                 parsed_old = _parse_header_path(line[4:], "a/")
                 if parsed_old is not None:
@@ -72,7 +79,7 @@ def iter_changed_lines(patch_text: str) -> Iterable[PatchLine]:
         if line.startswith("\\ "):
             continue
 
-        renamed_from = old_file if old_file and old_file != current_file else None
+        renamed_from = None if is_copy else (old_file if old_file and old_file != current_file else None)
         if line.startswith("+"):
             yield PatchLine(
                 current_file,

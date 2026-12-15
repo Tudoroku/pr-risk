@@ -379,3 +379,83 @@ def test_diff_collection_reuses_resolved_metadata_shas_without_reresolving(monke
     assert seen_cmds[0][-3:] == ["c" * 40, "b" * 40, "--"]
     assert seen_cmds[1][-3:] == ["c" * 40, "b" * 40, "--"]
     assert seen_cmds[2][-3:] == ["c" * 40, "b" * 40, "--"]
+
+
+def test_get_file_changes_preserves_status_for_add_modify_delete_rename_and_copy(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test User")
+    _git(repo, "config", "diff.renames", "copies")
+
+    (repo / "src").mkdir()
+    (repo / "tests").mkdir()
+    (repo / "include").mkdir()
+    (repo / "docs").mkdir()
+    (repo / "src" / "old.cpp").write_text("int a() { return 1; }\nint b() { return 2; }\n", encoding="utf-8")
+    (repo / "tests" / "test_old.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
+    lines = "\n".join(f"int fn_{i}(int x);" for i in range(20)) + "\n"
+    (repo / "include" / "api.hpp").write_text(lines, encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "initial")
+
+    _git(repo, "mv", "src/old.cpp", "src/new.cpp")
+    _git(repo, "rm", "tests/test_old.cpp")
+    (repo / "include" / "api.hpp").write_text(lines + "// comment\n", encoding="utf-8")
+    (repo / "docs" / "snippet.txt").write_text(lines + "int extra(int y);\n", encoding="utf-8")
+    (repo / "src" / "added.cpp").write_text("int c() { return 3; }\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-m", "mixed changes")
+
+    changes = git_diff.get_file_changes(str(repo), "HEAD~1", head="HEAD", diff_mode="merge-base")
+    by_path = {change.path: change for change in changes}
+    assert by_path["src/new.cpp"] == git_diff.FileChange(status="R", path="src/new.cpp", old_path="src/old.cpp")
+    assert by_path["tests/test_old.cpp"] == git_diff.FileChange(status="D", path="tests/test_old.cpp")
+    assert by_path["docs/snippet.txt"] == git_diff.FileChange(
+        status="C", path="docs/snippet.txt", old_path="include/api.hpp"
+    )
+    assert by_path["include/api.hpp"] == git_diff.FileChange(status="M", path="include/api.hpp")
+    assert by_path["src/added.cpp"] == git_diff.FileChange(status="A", path="src/added.cpp")
+
+    flattened = git_diff.changed_files_from_changes(changes)
+    assert "src/old.cpp" in flattened
+    assert "src/new.cpp" in flattened
+    assert "docs/snippet.txt" in flattened
+
+
+def test_verify_checkout_matches_commit_allows_detached_head_ignored_and_untracked_rejects_staged(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test User")
+
+    (repo / ".gitignore").write_text("build/\n", encoding="utf-8")
+    (repo / "src").mkdir()
+    (repo / "src" / "app.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "initial")
+
+    head_sha = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+    # Detached HEAD at matching commit succeeds
+    _git(repo, "checkout", "--detach", head_sha)
+    git_diff.verify_checkout_matches_commit(str(repo), head_sha)
+
+    # Ignored build/ artifacts and untracked files (e.g. redirected reports) remain allowed
+    (repo / "build").mkdir()
+    (repo / "build" / "CMakeCache.txt").write_text("cache\n", encoding="utf-8")
+    (repo / "pr-risk.md").write_text("report\n", encoding="utf-8")
+    git_diff.verify_checkout_matches_commit(str(repo), head_sha)
+
+    # Staged tracked modification is rejected
+    (repo / "src" / "app.cpp").write_text("int main() { return 1; }\n", encoding="utf-8")
+    _git(repo, "add", "src/app.cpp")
+    with pytest.raises(GitDiffError, match="uncommitted tracked changes"):
+        git_diff.verify_checkout_matches_commit(str(repo), head_sha)

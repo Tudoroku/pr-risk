@@ -116,7 +116,7 @@ def _run_analyze(
             repo=repo, base=base, head=head, diff_mode=diff_mode
         )
         if diff_metadata is not None:
-            changed_files = git_diff.get_changed_files(
+            file_changes = git_diff.get_file_changes(
                 repo=repo, base=base, metadata=diff_metadata
             )
             numstat_text = git_diff.get_diff_numstat(
@@ -126,9 +126,10 @@ def _run_analyze(
                 repo=repo, base=base, metadata=diff_metadata
             )
         else:
-            changed_files = git_diff.get_changed_files(repo=repo, base=base)
+            file_changes = git_diff.get_file_changes(repo=repo, base=base)
             numstat_text = git_diff.get_diff_numstat(repo=repo, base=base)
             patch_text = git_diff.get_diff_patch(repo=repo, base=base)
+        changed_files = git_diff.changed_files_from_changes(file_changes)
     except git_diff.GitDiffError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -151,7 +152,8 @@ def _run_analyze(
     try:
         policy, execution_config, config_source = config.load_analysis_config_with_source(
             repo_path,
-            include_execution=run_checks or (ci and fail_on is None),
+            include_execution=run_checks,
+            include_ci=ci and fail_on is None,
             config_path=Path(config_path) if config_path is not None else None,
             config_ref=config_ref,
             resolved_config_sha=resolved_config_sha,
@@ -177,6 +179,8 @@ def _run_analyze(
             return 1
 
     risk_kwargs: dict[str, object] = {}
+    if file_changes:
+        risk_kwargs["file_changes"] = file_changes
     if cmake_signals and cmake_signal_details:
         risk_kwargs["cmake_signal_details"] = cmake_signal_details
     if api_signals and api_signal_details:

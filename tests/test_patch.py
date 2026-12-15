@@ -192,3 +192,40 @@ rename to src/pure_new.cpp
             old_file_path="include/old b/widget.hpp",
         ),
     ]
+
+
+def test_iter_changed_lines_copy_record_does_not_set_old_file_path():
+    patch = """diff --git a/include/api.hpp b/docs/snippet.txt
+similarity index 94%
+copy from include/api.hpp
+copy to docs/snippet.txt
+--- a/include/api.hpp
++++ b/docs/snippet.txt
+@@ -20,0 +21 @@
++int extra_fn(int y);
+diff --git a/include/api.hpp b/include/api_v2.hpp
+similarity index 94%
+copy from include/api.hpp
+copy to include/api_v2.hpp
+--- a/include/api.hpp
++++ b/include/api_v2.hpp
+@@ -20,0 +21 @@
++int extra_v2(int y);
+"""
+
+    assert list(iter_changed_lines(patch)) == [
+        PatchLine(
+            file_path="docs/snippet.txt",
+            change_type="added",
+            content="int extra_fn(int y);",
+            line_number=21,
+            old_file_path=None,
+        ),
+        PatchLine(
+            file_path="include/api_v2.hpp",
+            change_type="added",
+            content="int extra_v2(int y);",
+            line_number=21,
+            old_file_path=None,
+        ),
+    ]
