@@ -555,7 +555,15 @@ def _extract_chat_content(body: dict[str, Any]) -> str:
         raise LLMResponseError(
             f"LLM provider response content exceeds maximum size ({MAX_RESPONSE_CHARS} chars)"
         )
+    _reject_invalid_unicode(content, "LLM provider response content")
     return content
+
+
+def _reject_invalid_unicode(text: str, context: str) -> None:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise LLMResponseError(f"{context} contains invalid Unicode (unpaired surrogate)") from exc
 
 
 def _parse_env_float(name: str, default: float) -> float:

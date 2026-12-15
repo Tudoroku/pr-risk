@@ -10,7 +10,9 @@ from pr_risk.cmake_analysis import CMakeSignalDetail
 from pr_risk.diff_stats import DiffStats
 from pr_risk.llm_provider import (
     LLMConfigurationError,
+    LLMProviderError,
     LLMResponseError,
+    LLMTimeoutError,
     OpenAICompatibleProvider,
     ProviderConfig,
     ProviderRequest,
@@ -19,11 +21,13 @@ from pr_risk.llm_provider import (
 from pr_risk import llm_summary
 from pr_risk.llm_summary import (
     CitedClaim,
+    ExplanationResult,
     LLMSummary,
     MAX_EVIDENCE_ITEMS,
     MAX_LIST_ITEMS,
     build_prompts,
     build_summary_input,
+    generate_advisory_explanation,
     generate_evidence_summary,
     parse_and_validate_summary,
     serialize_summary_input,
@@ -338,6 +342,38 @@ def test_parse_and_validate_summary_rejects_deeply_nested_json_array_payload():
         )
 
 
+def test_parse_and_validate_summary_rejects_unpaired_unicode_surrogates():
+    escaped_surrogate_json = (
+        '{"executive_summary":"Summary with bad \\ud800 surrogate",'
+        '"reviewer_focus_areas":[],'
+        '"potential_regression_hypotheses":[],'
+        '"suggested_tests":[],'
+        '"referenced_evidence_ids":[]}'
+    )
+    with pytest.raises(LLMResponseError, match="invalid Unicode"):
+        parse_and_validate_summary(
+            escaped_surrogate_json,
+            valid_evidence_ids=set(),
+            provider="stub",
+            model="stub-1",
+        )
+
+    raw_surrogate_json = (
+        '{"executive_summary":"Bad \ud800 raw",'
+        '"reviewer_focus_areas":[],'
+        '"potential_regression_hypotheses":[],'
+        '"suggested_tests":[],'
+        '"referenced_evidence_ids":[]}'
+    )
+    with pytest.raises(LLMResponseError, match="invalid Unicode"):
+        parse_and_validate_summary(
+            raw_surrogate_json,
+            valid_evidence_ids=set(),
+            provider="stub",
+            model="stub-1",
+        )
+
+
 def test_generate_evidence_summary_inherits_provider_config_budgets():
     risk_result, changed_files, stats, execution = _sample_analysis()
     captured = {}
@@ -547,3 +583,115 @@ def test_deterministic_modules_have_zero_llm_or_httpx_imports():
                 imported_names = {alias.name for alias in node.names}
                 assert not (module_parts & forbidden), f"{filename} imports from forbidden {node.module}"
                 assert not (imported_names & forbidden), f"{filename} imports forbidden {imported_names}"
+
+
+def test_generate_advisory_explanation_returns_ok_result_on_success():
+    risk_result, changed_files, stats, execution = _sample_analysis()
+    valid_id = risk_result.evidence[0].id
+    provider = StubProvider(
+        json.dumps(
+            {
+                "executive_summary": "Public header and build execution evidence raise review priority.",
+                "reviewer_focus_areas": [
+                    {"text": "Inspect changed public header.", "evidence_ids": [valid_id]}
+                ],
+                "potential_regression_hypotheses": [
+                    {
+                        "text": "Hypothesis: downstream callers may require recompilation.",
+                        "evidence_ids": [valid_id],
+                    }
+                ],
+                "suggested_tests": [
+                    {"text": "Run integration tests after fixing the build.", "evidence_ids": [valid_id]}
+                ],
+                "referenced_evidence_ids": [valid_id],
+            }
+        )
+    )
+
+    explanation = generate_advisory_explanation(
+        risk_result=risk_result,
+        recommendation="do_not_merge_until_build_passes",
+        changed_files=changed_files,
+        diff_stats=stats,
+        execution_result=execution,
+        provider=provider,
+    )
+
+    assert isinstance(explanation, ExplanationResult)
+    assert explanation.status == "ok"
+    assert explanation.advisory is True
+    assert explanation.summary is not None
+    assert explanation.provider == "stub"
+    assert explanation.model == "stub-1"
+    as_dict = explanation.to_dict()
+    assert as_dict["status"] == "ok"
+    assert as_dict["advisory"] is True
+    assert as_dict["referenced_evidence_ids"] == [valid_id]
+
+
+def test_generate_advisory_explanation_degrades_gracefully_across_error_types(monkeypatch):
+    risk_result, changed_files, stats, execution = _sample_analysis()
+
+    # 1. Missing credentials -> configuration error
+    for var in (
+        "PR_RISK_LLM_API_KEY",
+        "OPENAI_API_KEY",
+        "PR_RISK_LLM_PROVIDER",
+        "PR_RISK_LLM_MODEL",
+        "PR_RISK_LLM_BASE_URL",
+        "PR_RISK_LLM_TIMEOUT",
+        "PR_RISK_LLM_MAX_TOKENS",
+        "PR_RISK_LLM_MAX_INPUT_CHARS",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    missing_key = generate_advisory_explanation(
+        risk_result=risk_result,
+        recommendation="do_not_merge_until_build_passes",
+        changed_files=changed_files,
+        diff_stats=stats,
+        execution_result=execution,
+    )
+    assert missing_key.status == "unavailable"
+    assert missing_key.error_type == "configuration"
+    assert missing_key.error and "Missing LLM API key" in missing_key.error
+    assert missing_key.to_dict()["status"] == "unavailable"
+    assert missing_key.to_dict()["advisory"] is True
+
+    class FailingProvider:
+        def __init__(self, exc: Exception) -> None:
+            self._exc = exc
+
+        @property
+        def name(self) -> str:
+            return "stub"
+
+        @property
+        def model(self) -> str:
+            return "stub-1"
+
+        def complete(self, request: ProviderRequest) -> ProviderResponse:
+            raise self._exc
+
+    cases = [
+        (LLMTimeoutError("Request timed out after 5s"), "timeout"),
+        (LLMProviderError("Network unavailable"), "provider"),
+        (LLMResponseError("LLM output is not valid JSON"), "response"),
+        (RuntimeError("sk-super-secret-value-1234567890"), "unexpected"),
+    ]
+    for exc, expected_type in cases:
+        outcome = generate_advisory_explanation(
+            risk_result=risk_result,
+            recommendation="do_not_merge_until_build_passes",
+            changed_files=changed_files,
+            diff_stats=stats,
+            execution_result=execution,
+            provider=FailingProvider(exc),
+        )
+        assert outcome.status == "unavailable"
+        assert outcome.advisory is True
+        assert outcome.error_type == expected_type
+        assert outcome.provider == "stub"
+        assert outcome.model == "stub-1"
+        assert outcome.error is not None
+        assert "sk-super-secret" not in outcome.error
