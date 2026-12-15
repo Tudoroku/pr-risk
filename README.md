@@ -434,8 +434,9 @@ pr-risk analyze --repo . --base main --format json --run-checks
 pr-risk analyze --repo . --base main --format json --explain
 ```
 
-The JSON output contains:
+The JSON output conforms to the formal JSON Schema (Draft 2020-12) published at [`docs/schemas/report-v1.schema.json`](docs/schemas/report-v1.schema.json) and contains:
 
+- `schema_version`: JSON output contract version string (currently `"1.0"`)
 - `score`: integer risk score from `0` to `100`
 - `uncapped_score`: integer sum of all `evidence[].points` before capping `score` at `100`
 - `level`: `LOW`, `MEDIUM`, or `HIGH`
@@ -581,6 +582,7 @@ Example:
 
 ```json
 {
+  "schema_version": "1.0",
   "score": 100,
   "uncapped_score": 160,
   "level": "HIGH",
@@ -797,6 +799,15 @@ Example:
   }
 }
 ```
+
+### Schema & Compatibility Guarantees
+
+- **Formal schema:** [`docs/schemas/report-v1.schema.json`](docs/schemas/report-v1.schema.json) defines the exact v1.0 JSON report contract (Draft 2020-12) and is continuously validated by automated contract tests in `tests/test_json_schema.py`.
+- **Versioning policy (`schema_version`):**
+  - The current contract version is `"1.0"` (`MAJOR.MINOR`).
+  - **Minor updates (`1.x`):** Strictly additive and backward-compatible. Existing top-level and nested keys keep their names, types, and meanings; only new optional fields or additive values may be introduced.
+  - **Major updates (`2.0`+):** Reserved for breaking structural changes (removing or renaming existing keys, changing field types, or altering existing field semantics) and accompanied by a new schema file (`report-v2.schema.json`).
+  - **Consumer guidance:** CI integrations should verify the major version of `schema_version` (e.g., starts with `"1."`) and treat unrecognized additive properties gracefully across `1.x` minor releases.
 
 ## Current Limitations
 

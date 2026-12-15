@@ -18,6 +18,8 @@ from pr_risk import (
     runner,
 )
 
+JSON_SCHEMA_VERSION = "1.0"
+
 
 def app(argv: list[str] | None = None) -> int:
     parser = _build_parser()
@@ -297,6 +299,7 @@ def _json_report(
     explanation: object | None = None,
 ) -> dict[str, object]:
     payload: dict[str, object] = {
+        "schema_version": JSON_SCHEMA_VERSION,
         "score": result.score,
         "uncapped_score": result.uncapped_score,
         "level": result.level,

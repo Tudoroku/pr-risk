@@ -238,6 +238,7 @@ def test_analyze_format_json_prints_valid_json(monkeypatch, capsys):
     assert exit_code == 0
     assert captured.err == ""
     assert json.loads(captured.out) == {
+        "schema_version": "1.0",
         "score": 65,
         "uncapped_score": 65,
         "level": "MEDIUM",
