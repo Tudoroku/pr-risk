@@ -2609,3 +2609,262 @@ def test_analyze_ci_without_run_checks_validates_ci_section_and_supports_config_
     payload = json.loads(captured2.out)
     assert payload["level"] == "MEDIUM"
     assert payload["execution"] == {"run": False}
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["init", "--help"],
+        ["config", "--help"],
+        ["config", "validate", "--help"],
+        ["doctor", "--help"],
+    ],
+)
+def test_ergonomics_subcommands_provide_help(argv, capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        cli.app(argv)
+
+    assert exc_info.value.code == 0
+    captured = capsys.readouterr()
+    assert "usage:" in captured.out
+
+
+def test_config_without_subcommand_prints_help_and_exits_1(capsys):
+    exit_code = cli.app(["config"])
+
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert "validate" in captured.out
+
+
+def test_cli_init_and_config_validate_round_trip(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(
+        cli.runner,
+        "run_execution_checks",
+        lambda *args, **kwargs: pytest.fail("init/config validate must never execute checks"),
+    )
+    (tmp_path / "CMakePresets.json").write_text(
+        json.dumps(
+            {
+                "version": 6,
+                "buildPresets": [{"name": "ci-build"}],
+                "testPresets": [{"name": "ci-test"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    exit_code = cli.app(["init", "--repo", str(tmp_path)])
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    assert "Created" in captured.out
+    assert "ci-build" in captured.out
+    assert captured.err == ""
+
+    # Second init without --force fails with exit 1
+    refused = cli.app(["init", "--repo", str(tmp_path)])
+    assert refused == 1
+    refused_captured = capsys.readouterr()
+    assert "already exists" in refused_captured.err
+
+    # --force overwrites cleanly
+    forced = cli.app(["init", "--repo", str(tmp_path), "--force"])
+    assert forced == 0
+    assert "Overwrote" in capsys.readouterr().out
+
+    # Generated file validates cleanly
+    validated = cli.app(["config", "validate", "--repo", str(tmp_path)])
+    assert validated == 0
+    val_out = capsys.readouterr().out
+    assert "Config OK" in val_out
+    assert "Executor: local" in val_out
+    assert "CI fail_on: never" in val_out
+
+
+def test_cli_init_warns_on_malformed_presets_and_still_succeeds(tmp_path, capsys):
+    (tmp_path / "CMakePresets.json").write_text("{broken json", encoding="utf-8")
+
+    exit_code = cli.app(["init", "--repo", str(tmp_path)])
+
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    assert "Created" in captured.out
+    assert "warning:" in captured.err
+    assert "CMakePresets.json" in captured.err
+
+
+def test_cli_config_validate_errors_and_mutually_exclusive_flags(tmp_path, capsys):
+    # Missing .pr-risk.toml -> exit 1
+    missing_exit = cli.app(["config", "validate", "--repo", str(tmp_path)])
+    assert missing_exit == 1
+    assert "Config INVALID" in capsys.readouterr().err
+
+    # Both --config and --config-ref -> exit 2
+    with pytest.raises(SystemExit) as exc_info:
+        cli.app(
+            [
+                "config",
+                "validate",
+                "--repo",
+                str(tmp_path),
+                "--config",
+                str(tmp_path / "a.toml"),
+                "--config-ref",
+                "main",
+            ]
+        )
+    assert exc_info.value.code == 2
+    assert "argument --config-ref: not allowed with argument --config" in capsys.readouterr().err
+
+    # Explicit invalid file -> exit 1 with actionable errors
+    bad_file = tmp_path / "bad.toml"
+    bad_file.write_text(
+        '[execution]\nexecutor = "docker"\n[ci]\nfail_on = "invalid"\n',
+        encoding="utf-8",
+    )
+    bad_exit = cli.app(["config", "validate", "--config", str(bad_file)])
+    assert bad_exit == 1
+    bad_err = capsys.readouterr().err
+    assert "Config INVALID" in bad_err
+    assert "docker.image" in bad_err
+    assert "ci.fail_on" in bad_err
+
+    # Explicit valid file -> exit 0
+    good_file = tmp_path / "good.toml"
+    good_file.write_text(
+        '[execution]\nexecutor = "docker"\n[docker]\nimage = "cpp:latest"\n',
+        encoding="utf-8",
+    )
+    good_exit = cli.app(["config", "validate", "--config", str(good_file)])
+    assert good_exit == 0
+    good_out = capsys.readouterr().out
+    assert "Config OK" in good_out
+    assert "Docker: configured (image=cpp:latest, workdir=/workspace)" in good_out
+
+
+def test_cli_config_validate_from_git_ref(tmp_path, capsys):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for cmd in (
+        ["init", "-b", "main"],
+        ["config", "user.email", "test@example.com"],
+        ["config", "user.name", "Test User"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True, capture_output=True)
+
+    (repo / ".pr-risk.toml").write_text('[ci]\nfail_on = "high"\n', encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "add config"], check=True, capture_output=True)
+
+    # Break working tree copy to prove --config-ref reads from Git ref
+    (repo / ".pr-risk.toml").write_text("[broken toml", encoding="utf-8")
+
+    exit_code = cli.app(["config", "validate", "--repo", str(repo), "--config-ref", "main"])
+    assert exit_code == 0
+    out = capsys.readouterr().out
+    assert "Config OK" in out
+    assert "main:.pr-risk.toml" in out
+    assert "CI fail_on: high" in out
+
+
+def test_cli_doctor_healthy_unhealthy_and_secret_non_leakage(tmp_path, capsys, monkeypatch):
+    import importlib.util
+    import subprocess
+
+    monkeypatch.setattr(
+        cli.runner,
+        "run_execution_checks",
+        lambda *args, **kwargs: pytest.fail("doctor must never execute configured checks"),
+    )
+
+    # Non-git directory -> exit 1
+    non_git = tmp_path / "plain"
+    non_git.mkdir()
+    monkeypatch.setattr(
+        cli.doctor,
+        "check_docker",
+        lambda: cli.doctor.DoctorCheck("docker", "warn", False, "Optional: docker not found"),
+    )
+    bad_exit = cli.app(["doctor", "--repo", str(non_git)])
+    assert bad_exit == 1
+    bad_out = capsys.readouterr().out
+    assert "[ERROR]" in bad_out
+    assert "Not a Git working tree" in bad_out
+
+    # Valid git repo with configured build/test commands + secret LLM keys + missing Docker/httpx -> exit 0
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for cmd in (
+        ["init", "-b", "main"],
+        ["config", "user.email", "test@example.com"],
+        ["config", "user.name", "Test User"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True, capture_output=True)
+    (repo / ".pr-risk.toml").write_text(
+        '[commands]\nbuild = "exit 99"\ntest = "exit 99"\n',
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "initial"], check=True, capture_output=True)
+
+    secret_val = "sk-cli-doctor-super-secret-token-xyz987654"
+    monkeypatch.setenv("PR_RISK_LLM_API_KEY", secret_val)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-secondary-secret-abc123456")
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+
+    ok_exit = cli.app(["doctor", "--repo", str(repo)])
+    assert ok_exit == 0
+    captured = capsys.readouterr()
+    assert "[OK]" in captured.out
+    assert "[WARN]" in captured.out
+    assert "core environment healthy" in captured.out
+    assert secret_val not in captured.out
+    assert secret_val not in captured.err
+    assert "xyz987654" not in captured.out
+    assert "abc123456" not in captured.out
+    assert captured.out.isascii()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["init", "--unknown-flag"],
+        ["config", "unknown-subcommand"],
+        ["config", "validate", "--unknown-flag"],
+        ["doctor", "--unknown-flag"],
+    ],
+)
+def test_ergonomics_subcommands_reject_invalid_args_with_exit_2(argv):
+    with pytest.raises(SystemExit) as exc_info:
+        cli.app(argv)
+
+    assert exc_info.value.code == 2
+
+
+def test_cli_config_validate_prints_warnings_for_valid_and_invalid_configs(tmp_path, capsys):
+    warn_only = tmp_path / "warn_only.toml"
+    warn_only.write_text(
+        '[commands]\nbuild = "   "\n[execution]\nexecutor = "local"\n[docker]\nworkdir = "/work"\n',
+        encoding="utf-8",
+    )
+    ok_exit = cli.app(["config", "validate", "--config", str(warn_only)])
+    assert ok_exit == 0
+    ok_captured = capsys.readouterr()
+    assert "Config OK" in ok_captured.out
+    assert "Docker: not configured" in ok_captured.out
+    assert "warning:" in ok_captured.out
+    assert ok_captured.err == ""
+
+    invalid_with_warn = tmp_path / "invalid_with_warn.toml"
+    invalid_with_warn.write_text(
+        '[commands]\nbuild = "  "\n[ci]\nfail_on = "invalid"\n',
+        encoding="utf-8",
+    )
+    bad_exit = cli.app(["config", "validate", "--config", str(invalid_with_warn)])
+    assert bad_exit == 1
+    bad_captured = capsys.readouterr()
+    assert "Config INVALID" in bad_captured.err
+    assert "ci.fail_on" in bad_captured.err
+    assert "warning:" in bad_captured.err
