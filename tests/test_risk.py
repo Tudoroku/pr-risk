@@ -5,6 +5,7 @@ import pytest
 from pr_risk.api_change import ApiSignalDetail
 from pr_risk.cmake_analysis import CMakeSignalDetail
 from pr_risk.diff_stats import DiffStats
+from pr_risk.git_diff import FileChange
 from pr_risk.risk import (
     EvidenceItem,
     RiskLimits,
@@ -917,7 +918,7 @@ def test_policy_threshold_boundaries(score, level):
 
 @pytest.mark.parametrize("files, score, level, reasons", [
     ([], 85, "HIGH", ["No changed files", "Build failed"]),
-    (["README.md"], 0, "LOW", ["Only documentation files changed"]),
+    (["README.md"], 85, "HIGH", ["Only documentation files changed", "Build failed"]),
     (["widget.hpp"], 100, "HIGH", ["Header/API files changed", "No test files changed", "Build failed"]),
 ])
 def test_policy_preserves_empty_diff_docs_only_and_score_cap(files, score, level, reasons):
@@ -933,6 +934,7 @@ def test_policy_preserves_empty_diff_docs_only_and_score_cap(files, score, level
     )
     assert (result.score, result.level, result.reasons) == (score, level, reasons)
     assert min(sum(item.points for item in result.evidence), 100) == score
+    assert sum(item.points for item in result.evidence) == result.uncapped_score
 
 
 def test_evidence_items_separate_scoring_from_observations_and_expose_uncapped_score():
@@ -1048,3 +1050,280 @@ def test_evidence_items_separate_scoring_from_observations_and_expose_uncapped_s
 
     with pytest.raises(FrozenInstanceError):
         first.evidence[0].points = 0  # type: ignore[misc]
+
+
+@pytest.mark.parametrize(
+    ("command", "timed_out", "expected_score", "expected_reason", "expected_rule"),
+    [
+        ("build", False, 30, "Build failed", "build_failed"),
+        ("test", False, 25, "Tests failed", "tests_failed"),
+        ("build", True, 20, "Build command timed out", "build_timed_out"),
+        ("test", True, 20, "Test command timed out", "test_timed_out"),
+    ],
+)
+def test_docs_only_applies_execution_penalties_and_emits_exec_evidence(
+    command, timed_out, expected_score, expected_reason, expected_rule
+):
+    execution_result = ExecutionResultStub(
+        **{command: CommandResultStub(exit_code=None if timed_out else 1, timed_out=timed_out)}
+    )
+
+    result = calculate_risk(
+        ["README.md", "docs/guide.md"],
+        diff_stats=DiffStats(files_changed=2, lines_added=900, lines_deleted=100, total_churn=1000),
+        execution_result=execution_result,
+    )
+
+    assert result.score == expected_score
+    assert result.uncapped_score == expected_score
+    assert result.level == "LOW"
+    assert result.reasons == ["Only documentation files changed", expected_reason]
+    assert len(result.evidence) == 1
+    assert result.evidence[0].id == "EXEC-001"
+    assert result.evidence[0].rule == expected_rule
+    assert result.evidence[0].points == expected_score
+    assert sum(item.points for item in result.evidence) == result.uncapped_score
+
+
+def test_docs_only_passing_execution_stays_zero_without_static_penalties():
+    result = calculate_risk(
+        ["README.md", "docs/guide.md"],
+        diff_stats=DiffStats(files_changed=2, lines_added=900, lines_deleted=100, total_churn=1000),
+        execution_result=ExecutionResultStub(
+            build=CommandResultStub(exit_code=0),
+            test=CommandResultStub(exit_code=0),
+        ),
+    )
+
+    assert result == RiskResult(
+        score=0,
+        level="LOW",
+        reasons=["Only documentation files changed"],
+        evidence=[],
+        uncapped_score=0,
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "expected_reason"),
+    [
+        ("docs/CMakeLists.txt", "Build system files changed"),
+        ("docs/helpers.cmake", "Build system files changed"),
+        ("docs/example.cpp", "Source implementation files changed"),
+        ("docs/example.hpp", "Header/API files changed"),
+        ("README.cpp", "Source implementation files changed"),
+    ],
+)
+def test_non_doc_build_and_cpp_files_under_docs_are_not_treated_as_docs_only(path, expected_reason):
+    result = calculate_risk([path])
+
+    assert "Only documentation files changed" not in result.reasons
+    assert expected_reason in result.reasons
+    assert "No test files changed" in result.reasons
+    assert result.score > 0
+    assert sum(item.points for item in result.evidence) == result.uncapped_score
+
+
+def test_renamed_source_file_is_not_double_counted_when_file_changes_provided():
+    changes = [FileChange(status="R", path="src/new.cpp", old_path="src/old.cpp")]
+    result = calculate_risk(
+        ["src/old.cpp", "src/new.cpp"],
+        DiffStats(files_changed=1, lines_added=0, lines_deleted=0, total_churn=0),
+        file_changes=changes,
+    )
+
+    # 1 logical source file (+5) + src/ dir (+10) + missing_tests (+25) = 40 (not 45)
+    assert result.score == 40
+    assert result.uncapped_score == 40
+    assert result.level == "MEDIUM"
+    src_evidence = [item for item in result.evidence if item.rule == "source_files_changed"]
+    assert len(src_evidence) == 1
+    assert src_evidence[0].points == 5
+    assert src_evidence[0].file == "src/new.cpp"
+    assert src_evidence[0].old_file == "src/old.cpp"
+    assert src_evidence[0].observation == "Source implementation files changed (src/old.cpp -> src/new.cpp)"
+    assert sum(item.points for item in result.evidence) == result.uncapped_score
+
+
+def test_deleting_test_file_does_not_waive_missing_tests():
+    changes = [
+        FileChange(status="M", path="src/widget.cpp"),
+        FileChange(status="D", path="tests/test_widget.cpp"),
+    ]
+    result = calculate_risk(
+        ["src/widget.cpp", "tests/test_widget.cpp"],
+        file_changes=changes,
+    )
+
+    # 2 source files (+10) + src/ dir (+10) + missing_tests (+25) = 45
+    assert result.score == 45
+    assert result.level == "MEDIUM"
+    assert "No test files changed" in result.reasons
+    assert any(item.rule == "missing_tests" and item.points == 25 for item in result.evidence)
+    assert sum(item.points for item in result.evidence) == result.uncapped_score
+
+
+def test_renaming_test_file_out_of_tests_does_not_waive_missing_tests():
+    changes = [FileChange(status="R", path="docs/notes.md", old_path="tests/test_widget.cpp")]
+    result = calculate_risk(
+        ["tests/test_widget.cpp", "docs/notes.md"],
+        file_changes=changes,
+    )
+
+    # 1 logical source file (+5) + missing_tests (+25) = 30
+    assert result.score == 30
+    assert "No test files changed" in result.reasons
+    assert sum(item.points for item in result.evidence) == result.uncapped_score
+
+
+def test_renaming_test_file_within_tests_waives_missing_tests_without_double_counting_source():
+    changes = [FileChange(status="R", path="tests/test_new.cpp", old_path="tests/test_old.cpp")]
+    result = calculate_risk(
+        ["tests/test_old.cpp", "tests/test_new.cpp"],
+        file_changes=changes,
+    )
+
+    # 1 logical source file (+5), missing_tests waived
+    assert result.score == 5
+    assert "No test files changed" not in result.reasons
+    assert sum(item.points for item in result.evidence) == result.uncapped_score
+
+
+def test_zero_weights_and_zero_max_source_score_preserve_reasons_and_evidence_invariant():
+    policy = RiskPolicy(
+        weights=RiskWeights(
+            cmake=0,
+            header_api=0,
+            source_file=0,
+            missing_tests=0,
+            build_failure=0,
+            test_failure=0,
+            build_timeout=0,
+            test_timeout=0,
+        ),
+        limits=RiskLimits(max_source_score=0),
+    )
+
+    result = calculate_risk(
+        ["CMakeLists.txt", "widget.hpp", "widget.cpp"],
+        execution_result=ExecutionResultStub(build=CommandResultStub(exit_code=1)),
+        policy=policy,
+    )
+
+    assert result.score == 0
+    assert result.uncapped_score == 0
+    assert result.level == "LOW"
+    assert "Only low-risk files changed" not in result.reasons
+    assert result.reasons == [
+        "Build system files changed",
+        "Header/API files changed",
+        "Source implementation files changed",
+        "No test files changed",
+        "Build failed",
+    ]
+    assert all(item.kind == "scoring" and item.points == 0 for item in result.evidence)
+    assert sum(item.points for item in result.evidence) == result.uncapped_score
+
+
+@pytest.mark.parametrize(
+    ("medium", "high", "score", "expected_level"),
+    [
+        (1, 2, 0, "LOW"),
+        (1, 2, 1, "MEDIUM"),
+        (1, 2, 2, "HIGH"),
+        (99, 100, 98, "LOW"),
+        (99, 100, 99, "MEDIUM"),
+        (99, 100, 100, "HIGH"),
+    ],
+)
+def test_extreme_threshold_boundaries(medium, high, score, expected_level):
+    policy = RiskPolicy(
+        weights=RiskWeights(missing_tests=score),
+        thresholds=RiskThresholds(medium=medium, high=high),
+    )
+    result = calculate_risk(["settings.ini"], policy=policy)
+    assert result.score == score
+    assert result.level == expected_level
+    assert sum(item.points for item in result.evidence) == result.uncapped_score
+
+
+def test_rename_source_edge_cases_non_source_to_source_multiple_and_empty_path():
+    # Non-source -> source rename counts as 1 logical source file with old_file provenance
+    non_src_to_src = calculate_risk(
+        ["docs/draft.txt", "src/new.cpp"],
+        file_changes=[FileChange(status="R", path="src/new.cpp", old_path="docs/draft.txt")],
+    )
+    src_ev = [item for item in non_src_to_src.evidence if item.rule == "source_files_changed"]
+    assert len(src_ev) == 1
+    assert src_ev[0].points == 5
+    assert src_ev[0].file == "src/new.cpp"
+    assert src_ev[0].old_file == "docs/draft.txt"
+    assert src_ev[0].observation == "Source implementation files changed (docs/draft.txt -> src/new.cpp)"
+    assert sum(item.points for item in non_src_to_src.evidence) == non_src_to_src.uncapped_score
+
+    # Multiple renames count once each with file=None, old_file=None
+    multi_rename = calculate_risk(
+        ["src/old1.cpp", "src/new1.cpp", "src/old2.cpp", "src/new2.cpp"],
+        file_changes=[
+            FileChange(status="R", path="src/new1.cpp", old_path="src/old1.cpp"),
+            FileChange(status="R", path="src/new2.cpp", old_path="src/old2.cpp"),
+        ],
+    )
+    multi_ev = [item for item in multi_rename.evidence if item.rule == "source_files_changed"]
+    assert len(multi_ev) == 1
+    assert multi_ev[0].points == 10
+    assert multi_ev[0].file is None
+    assert multi_ev[0].old_file is None
+    assert multi_ev[0].observation == (
+        "Source implementation files changed (2 files: src/old1.cpp -> src/new1.cpp, src/old2.cpp -> src/new2.cpp)"
+    )
+    assert sum(item.points for item in multi_rename.evidence) == multi_rename.uncapped_score
+
+    # Degenerate rename with empty destination path normalizes file=None without trailing arrow
+    missing_new = calculate_risk(
+        ["src/old.cpp"],
+        file_changes=[FileChange(status="R", path="", old_path="src/old.cpp")],
+    )
+    missing_ev = [item for item in missing_new.evidence if item.rule == "source_files_changed"]
+    assert len(missing_ev) == 1
+    assert missing_ev[0].points == 5
+    assert missing_ev[0].file is None
+    assert missing_ev[0].old_file == "src/old.cpp"
+    assert missing_ev[0].observation == "Source implementation files changed (src/old.cpp)"
+    assert sum(item.points for item in missing_new.evidence) == missing_new.uncapped_score
+
+    # Degenerate rename with identical paths sets old_file=None
+    same_path = calculate_risk(
+        ["src/same.cpp"],
+        file_changes=[FileChange(status="R", path="src/same.cpp", old_path="src/same.cpp")],
+    )
+    same_ev = [item for item in same_path.evidence if item.rule == "source_files_changed"]
+    assert len(same_ev) == 1
+    assert same_ev[0].file == "src/same.cpp"
+    assert same_ev[0].old_file is None
+    assert same_ev[0].observation == "Source implementation files changed (src/same.cpp)"
+    assert sum(item.points for item in same_path.evidence) == same_path.uncapped_score
+
+
+def test_copy_status_test_file_waiver_semantics():
+    # Copy into tests/ waives missing_tests
+    copy_to_test = calculate_risk(
+        ["src/widget.cpp", "tests/test_copy.cpp"],
+        file_changes=[
+            FileChange(status="M", path="src/widget.cpp"),
+            FileChange(status="C", path="tests/test_copy.cpp", old_path="src/widget.cpp"),
+        ],
+    )
+    assert "No test files changed" not in copy_to_test.reasons
+    assert sum(item.points for item in copy_to_test.evidence) == copy_to_test.uncapped_score
+
+    # Copy from tests/ to docs/ does not waive missing_tests
+    copy_from_test_to_docs = calculate_risk(
+        ["src/widget.cpp", "docs/notes.md"],
+        file_changes=[
+            FileChange(status="M", path="src/widget.cpp"),
+            FileChange(status="C", path="docs/notes.md", old_path="tests/test_widget.cpp"),
+        ],
+    )
+    assert "No test files changed" in copy_from_test_to_docs.reasons
+    assert sum(item.points for item in copy_from_test_to_docs.evidence) == copy_from_test_to_docs.uncapped_score

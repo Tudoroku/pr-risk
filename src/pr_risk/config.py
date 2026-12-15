@@ -60,11 +60,11 @@ def load_policy(repo_path: Path) -> RiskPolicy:
 
 
 def load_analysis_config(
-    repo_path: Path, *, include_execution: bool
+    repo_path: Path, *, include_execution: bool, include_ci: bool = False
 ) -> tuple[RiskPolicy, ExecutionConfig | None]:
-    """Validate the policy and any active execution settings from one TOML read."""
+    """Validate the policy and any active execution or CI settings from one TOML read."""
     policy, execution_config, _source = load_analysis_config_with_source(
-        repo_path, include_execution=include_execution
+        repo_path, include_execution=include_execution, include_ci=include_ci
     )
     return policy, execution_config
 
@@ -73,11 +73,12 @@ def load_analysis_config_with_source(
     repo_path: Path,
     *,
     include_execution: bool,
+    include_ci: bool = False,
     config_path: Path | None = None,
     config_ref: str | None = None,
     resolved_config_sha: str | None = None,
 ) -> tuple[RiskPolicy, ExecutionConfig | None, ConfigSource]:
-    """Load and validate policy and active execution settings from checkout, file, or Git ref."""
+    """Load and validate policy and active execution or CI settings from checkout, file, or Git ref."""
     if config_path is not None and config_ref is not None:
         raise ConfigError("Cannot specify both config_path and config_ref")
 
@@ -91,8 +92,22 @@ def load_analysis_config_with_source(
         config_data, source = _read_checkout_config(repo_path)
 
     policy = _parse_policy(config_data)
-    execution_config = _parse_execution_config(config_data) if include_execution else None
+    if include_execution:
+        execution_config: ExecutionConfig | None = _parse_execution_config(config_data)
+    elif include_ci:
+        execution_config = ExecutionConfig(
+            build_command=None,
+            test_command=None,
+            timeout_seconds=300,
+            ci_fail_on=_parse_ci_fail_on(config_data),
+        )
+    else:
+        execution_config = None
     return policy, execution_config, source
+
+
+def _parse_ci_fail_on(config_data: dict[str, object]) -> str:
+    return _ci_fail_on(_table(config_data, "ci"))
 
 
 def _parse_execution_config(config_data: dict[str, object]) -> ExecutionConfig:

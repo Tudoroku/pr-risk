@@ -29,7 +29,7 @@ Risk scoring is deterministic and based on changed file paths, diff statistics, 
 - C/C++ source files: `.c`, `.cc`, `.cpp`, and `.cxx` add implementation risk, capped across changed source files.
 - Directory-aware signals: top-level `src/` and `lib/` indicate production code, `include/` indicates public API, `cmake/` indicates build configuration, and `third_party/` or `vendor/` indicate vendored dependencies.
 - Test-file detection: paths under `tests/`, filenames starting with `test_`, and common `_test` suffixes count as test changes.
-- Docs-only changes: files under `docs/`, README files, `.md`, and `.markdown` changes stay low risk and do not trigger the missing-tests signal.
+- Docs-only changes: documentation files under `docs/`, README files, `.md`, and `.markdown` changes (excluding CMake/C++ build, header, and source files) bypass static file, churn, and missing-tests penalties; execution failures/timeouts still apply when `--run-checks` is used.
 - Churn-aware scoring: large total line churn increases risk at fixed thresholds.
 - File-count scoring: broad changes across many files increase risk at fixed thresholds.
 - v0.5.0 execution-aware scoring: configured build/test results can add risk when `--run-checks` is used.
