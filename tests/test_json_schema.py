@@ -1,5 +1,6 @@
 import copy
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -67,13 +68,29 @@ def test_schema_document_is_valid_draft_2020_12(report_schema):
     assert report_schema["properties"]["schema_version"]["const"] == cli.JSON_SCHEMA_VERSION
 
 
-def test_readme_full_json_example_validates_against_schema(validator):
+def test_readme_json_examples_validate_against_schema(report_schema, validator):
     readme_text = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
-    marker = "Example:\n\n```json\n"
-    start = readme_text.index(marker) + len(marker)
-    end = readme_text.index("\n```", start)
-    example_payload = json.loads(readme_text[start:end])
-    validator.validate(example_payload)
+    section_start = readme_text.index("## JSON Output\n")
+    section_end = readme_text.index("\n### Schema & Compatibility Guarantees", section_start)
+    json_section = readme_text[section_start:section_end]
+    blocks = re.findall(r"```json\r?\n(.*?)\r?\n```", json_section, flags=re.DOTALL)
+    assert len(blocks) >= 7
+
+    full_examples = 0
+    for block in blocks:
+        doc = json.loads(block)
+        if "schema_version" in doc:
+            validator.validate(doc)
+            full_examples += 1
+        elif {"id", "kind", "rule", "category"} <= doc.keys():
+            sub_schema = {"$defs": report_schema["$defs"], "$ref": "#/$defs/evidenceItem"}
+            Draft202012Validator(sub_schema).validate(doc)
+        else:
+            for key, value in doc.items():
+                assert key in report_schema["properties"], f"Unexpected README snippet key: {key}"
+                sub_schema = {"$defs": report_schema["$defs"], **report_schema["properties"][key]}
+                Draft202012Validator(sub_schema).validate(value)
+    assert full_examples == 1
 
 
 def test_schema_validates_empty_diff_and_docs_only(tmp_path, capsys, validator):
@@ -162,6 +179,8 @@ def test_schema_validates_high_risk_cmake_api_source_rename_and_merge_base(tmp_p
     assert payload["metadata"]["diff_mode"] == "merge-base"
     assert payload["metadata"]["head_ref"] == "feature"
     assert any(item["old_file"] == "include/old_widget.hpp" for item in payload["evidence"])
+    assert any(item["old_lines"] and item["new_lines"] for item in payload["evidence"])
+    assert any(item["kind"] == "scoring" and item["related_ids"] for item in payload["evidence"])
 
 
 def test_schema_validates_config_sources_and_zero_weight_policy(tmp_path, capsys, validator):
@@ -323,6 +342,43 @@ def test_schema_validates_config_sources_and_zero_weight_policy(tmp_path, capsys
             "careful_review",
         ),
         (
+            "build_failed_no_test_command",
+            "cmake --build build",
+            None,
+            runner.ExecutionResult(
+                build=runner.CommandResult("build", "cmake --build build", 2, "", "err", False, 0.3),
+                test=None,
+                executor="local",
+                test_skipped=True,
+                test_skip_reason="Build failed",
+            ),
+            "do_not_merge_until_build_passes",
+        ),
+        (
+            "build_killed_by_signal_negative_exit_code_skip_reason_none",
+            "cmake --build build",
+            "ctest --test-dir build",
+            runner.ExecutionResult(
+                build=runner.CommandResult("build", "cmake --build build", -9, "", "killed", False, 0.2),
+                test=None,
+                executor="local",
+                test_skipped=True,
+                test_skip_reason=None,
+            ),
+            "do_not_merge_until_build_passes",
+        ),
+        (
+            "test_killed_by_signal_negative_exit_code",
+            "cmake --build build",
+            "ctest --test-dir build",
+            runner.ExecutionResult(
+                build=runner.CommandResult("build", "cmake --build build", 0, "", "", False, 0.5),
+                test=runner.CommandResult("test", "ctest --test-dir build", -11, "", "segfault", False, 0.8),
+                executor="local",
+            ),
+            "do_not_merge_until_tests_pass",
+        ),
+        (
             "build_configured_but_not_run_command_result_none",
             "cmake --build build",
             "ctest --test-dir build",
@@ -390,6 +446,8 @@ def test_schema_validates_explain_ok_and_unavailable_variants(monkeypatch, tmp_p
     validator.validate(missing_key_payload)
     assert missing_key_payload["explanation"]["status"] == "unavailable"
     assert missing_key_payload["explanation"]["error_type"] == "configuration"
+    assert missing_key_payload["explanation"]["provider"] == "openai"
+    assert missing_key_payload["explanation"]["model"] == "gpt-4o-mini"
 
     # 3. OK with cited claims
     evidence_id = missing_key_payload["evidence"][0]["id"]
@@ -483,7 +541,7 @@ def test_schema_validates_direct_json_report_edge_cases(validator):
     base_result = risk.RiskResult(score=0, level="LOW", reasons=["No changed files"], evidence=[], uncapped_score=0)
     base_stats = diff_stats.DiffStats(0, 0, 0, 0, 0)
 
-    # 1. No metadata, run_checks=True with execution_config=None -> execution == {"run": True}
+    # 1. No metadata, run_checks=True with execution_config=None or execution_result=None -> {"run": True}
     payload_minimal_run = cli._json_report(
         [],
         base_result,
@@ -497,6 +555,19 @@ def test_schema_validates_direct_json_report_edge_cases(validator):
     validator.validate(payload_minimal_run)
     assert "metadata" not in payload_minimal_run
     assert payload_minimal_run["execution"] == {"run": True}
+
+    payload_result_none = cli._json_report(
+        [],
+        base_result,
+        base_stats,
+        [],
+        [],
+        True,
+        config.ExecutionConfig(build_command="cmake --build build", test_command=None, timeout_seconds=30),
+        None,
+    )
+    validator.validate(payload_result_none)
+    assert payload_result_none["execution"] == {"run": True}
 
     # 2. Metadata with only config_source (diff_metadata=None)
     payload_config_only_meta = cli._json_report(
@@ -659,6 +730,29 @@ def _mutate_invalid_cases() -> list[tuple[str, object]]:
             ),
         ),
         (
+            "execution_test_with_stderr_leaked",
+            with_edit(
+                lambda d: d.__setitem__(
+                    "execution",
+                    {
+                        "run": True,
+                        "executor": "local",
+                        "build": {"configured": False},
+                        "test": {
+                            "configured": True,
+                            "command": "ctest",
+                            "exit_code": 1,
+                            "timed_out": False,
+                            "duration_seconds": 0.5,
+                            "skipped": False,
+                            "skip_reason": None,
+                            "stderr": "leaked",
+                        },
+                    },
+                )
+            ),
+        ),
+        (
             "execution_skipped_test_with_exit_code",
             with_edit(
                 lambda d: d.__setitem__(
@@ -690,10 +784,63 @@ def _mutate_invalid_cases() -> list[tuple[str, object]]:
             with_edit(lambda d: d["metadata"].__setitem__("head_ref", "HEAD")),
         ),
         (
+            "metadata_working_tree_with_merge_base_sha",
+            with_edit(lambda d: d["metadata"].__setitem__("merge_base_sha", "3" * 40)),
+        ),
+        (
             "metadata_merge_base_with_null_merge_base_sha",
             with_edit(
                 lambda d: d["metadata"].update(
                     {"diff_mode": "merge-base", "head_ref": "HEAD", "merge_base_sha": None}
+                )
+            ),
+        ),
+        (
+            "metadata_merge_base_with_null_head_sha",
+            with_edit(
+                lambda d: d["metadata"].update(
+                    {
+                        "diff_mode": "merge-base",
+                        "head_ref": "HEAD",
+                        "head_sha": None,
+                        "merge_base_sha": "3" * 40,
+                    }
+                )
+            ),
+        ),
+        (
+            "config_source_git_ref_with_null_commit_sha",
+            with_edit(
+                lambda d: d["metadata"].__setitem__(
+                    "config_source",
+                    {"kind": "git-ref", "location": "main:.pr-risk.toml", "commit_sha": None},
+                )
+            ),
+        ),
+        (
+            "config_source_file_with_null_location",
+            with_edit(
+                lambda d: d["metadata"].__setitem__(
+                    "config_source",
+                    {"kind": "file", "location": None, "commit_sha": None},
+                )
+            ),
+        ),
+        (
+            "config_source_checkout_with_commit_sha",
+            with_edit(
+                lambda d: d["metadata"].__setitem__(
+                    "config_source",
+                    {"kind": "checkout", "location": ".pr-risk.toml", "commit_sha": "a" * 40},
+                )
+            ),
+        ),
+        (
+            "config_source_default_with_location_but_null_commit_sha",
+            with_edit(
+                lambda d: d["metadata"].__setitem__(
+                    "config_source",
+                    {"kind": "default", "location": "main:.pr-risk.toml", "commit_sha": None},
                 )
             ),
         ),
@@ -716,6 +863,20 @@ def _mutate_invalid_cases() -> list[tuple[str, object]]:
                         "potential_regression_hypotheses": [],
                         "suggested_tests": [],
                         "referenced_evidence_ids": [],
+                    },
+                )
+            ),
+        ),
+        (
+            "explanation_unavailable_with_advisory_false",
+            with_edit(
+                lambda d: d.__setitem__(
+                    "explanation",
+                    {
+                        "status": "unavailable",
+                        "advisory": False,
+                        "error_type": "configuration",
+                        "error": "Missing API key",
                     },
                 )
             ),

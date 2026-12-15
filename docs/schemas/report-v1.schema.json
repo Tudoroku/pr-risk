@@ -532,7 +532,95 @@
         "commit_sha": {
           "$ref": "#/$defs/nullableGitSha"
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "checkout",
+                  "file"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "location": {
+                "type": "string",
+                "minLength": 1
+              },
+              "commit_sha": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "git-ref"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "location": {
+                "type": "string",
+                "minLength": 1
+              },
+              "commit_sha": {
+                "$ref": "#/$defs/gitSha"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "default"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "oneOf": [
+              {
+                "properties": {
+                  "location": {
+                    "type": "null"
+                  },
+                  "commit_sha": {
+                    "type": "null"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "location": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "commit_sha": {
+                    "$ref": "#/$defs/gitSha"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
     },
     "metadata": {
       "type": "object",
