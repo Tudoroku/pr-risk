@@ -33,7 +33,7 @@ jobs:
       - name: Install pr-risk
         run: >-
           python -m pip install
-          "git+https://github.com/Tudoroku/pr-risk.git@v0.8.1"
+          "git+https://github.com/Tudoroku/pr-risk.git@v0.9.0"
       - name: Write Markdown summary
         shell: bash
         run: >-
@@ -43,7 +43,7 @@ jobs:
 ```
 
 The package is not published on PyPI yet. For integration into other C++/CMake
-repositories, install from the pinned `v0.8.1` Git tag above.
+repositories, install from the pinned `v0.9.0` Git tag above.
 `python -m pip install -e .` is appropriate only when the checked-out repository
 is `pr-risk` itself.
 

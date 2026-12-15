@@ -4,7 +4,7 @@
 
 It compares local changes against a base Git reference, collects changed file paths, diff statistics, and selected patch signals from Git, and calculates a deterministic risk score backed by structured evidence. Reports include changed files, diff statistics, patch signals, the score (`score` and `uncapped_score`), the risk level, the recommendation, structured evidence items, and the reasons.
 
-The current version is v0.8.1.
+The current version is v0.9.0.
 
 - Command-line analysis for local and CI workflows.
 - Deterministic scoring based on changed file paths and diff churn.
@@ -160,10 +160,16 @@ Local development install with optional `--explain` LLM support (`httpx`):
 pip install -e ".[dev,llm]"
 ```
 
-Pinned Git release install:
+Pinned Git release install (deterministic core):
 
 ```bash
-pip install "git+https://github.com/Tudoroku/pr-risk.git@v0.8.1"
+pip install "git+https://github.com/Tudoroku/pr-risk.git@v0.9.0"
+```
+
+Pinned Git release install with optional `--explain` LLM support (`httpx`):
+
+```bash
+pip install "pr-risk[llm] @ git+https://github.com/Tudoroku/pr-risk.git@v0.9.0"
 ```
 
 ## Running Tests
@@ -813,8 +819,8 @@ Example:
 
 ## Roadmap
 
-- `v0.8.1` (current) = Reliability & Trust (trusted config sources, merge-base mode, hardened Git/patch parsing, cross-platform CI, packaging & releases)
-- `v0.9.0` (next) = Structured Deterministic Evidence & Optional LLM Evidence Summaries (`--explain`)
-- `v0.9.1` = Real-World Evaluation & Calibration (`BENCHMARKS.md`)
+- `v0.8.1` = Reliability & Trust (trusted config sources, merge-base mode, hardened Git/patch parsing, cross-platform CI, packaging & releases)
+- `v0.9.0` (current) = Structured Deterministic Evidence & Optional LLM Evidence Summaries (`--explain`)
+- `v0.9.1` (next) = Real-World Evaluation & Calibration (`BENCHMARKS.md`)
 - `v1.0.0` = Production CLI (versioned JSON schema, `init`/`config validate`/`doctor`, PyPI distribution, verified CI, demo C++ repo)
 - `v1.1.0`–`v2.0.0` = CMake Dependency Impact Analysis, Differential Execution, Optional Semantic & Coverage Analysis, Reusable GitHub Action, and Extensible Risk Engine

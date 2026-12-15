@@ -19,7 +19,7 @@ pr-risk:
       "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
     - >-
       python -m pip install
-      "git+https://github.com/Tudoroku/pr-risk.git@v0.8.1"
+      "git+https://github.com/Tudoroku/pr-risk.git@v0.9.0"
   script:
     - >-
       pr-risk analyze --repo .
@@ -42,7 +42,7 @@ package installation. The full `python:3.13` image is used here; do not assume
 a slim or custom image has Git. The first command checks that prerequisite.
 For a custom image, install Git and CA certificates when preparing the image.
 
-The package is not published on PyPI yet. Install from the pinned `v0.8.1` Git
+The package is not published on PyPI yet. Install from the pinned `v0.9.0` Git
 tag above for C++/CMake repositories. `python -m pip install -e .` applies only
 when the checked-out repository is `pr-risk` itself, not when analyzing another
 repository.
@@ -97,7 +97,7 @@ pr-risk:
       "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
     - >-
       python -m pip install
-      "git+https://github.com/Tudoroku/pr-risk.git@v0.8.1"
+      "git+https://github.com/Tudoroku/pr-risk.git@v0.9.0"
   script:
     - >-
       pr-risk analyze --repo .
