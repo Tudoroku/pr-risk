@@ -235,7 +235,7 @@ def _run_analyze(
             md_kwargs["config_source"] = report_config_source
         if explanation is not None:
             md_kwargs["explanation"] = explanation
-        print(
+        _write_stdout_text(
             markdown_report.render_markdown_report(
                 result,
                 changed_files,
@@ -245,8 +245,7 @@ def _run_analyze(
                 execution_result,
                 review_recommendation,
                 **md_kwargs,
-            ),
-            end="",
+            )
         )
     elif run_checks:
         report_kwargs: dict[str, object] = {}
@@ -320,6 +319,18 @@ def _json_report(
     if explanation is not None:
         payload["explanation"] = explanation.to_dict()  # type: ignore[attr-defined]
     return _sanitize_json_value(payload)  # type: ignore[return-value]
+
+
+def _write_stdout_text(text: str) -> None:
+    encoding = getattr(sys.stdout, "encoding", None)
+    if encoding:
+        try:
+            text.encode(encoding)
+        except UnicodeEncodeError:
+            text = text.encode(encoding, errors="replace").decode(encoding, errors="replace")
+        except LookupError:
+            pass
+    print(text, end="")
 
 
 def _replace_unpaired_surrogates(text: str) -> str:

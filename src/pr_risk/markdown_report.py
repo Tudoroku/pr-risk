@@ -325,6 +325,7 @@ _AUTOLINK_SCHEME_RE = re.compile(r"://")
 _AUTOLINK_WWW_RE = re.compile(r"(?i)(?<![A-Za-z0-9])(www)\.")
 _AUTOLINK_PROTOCOL_PREFIX_RE = re.compile(r"(?i)(?<![A-Za-z0-9])(mailto|xmpp):")
 _BACKTICK_RUN_RE = re.compile(r"`+")
+_TABLE_PIPE_RE = re.compile(r"(\\*)\|")
 
 
 def _clean_single_line_text(text: str) -> str:
@@ -359,7 +360,7 @@ def _format_code_span(text: str, *, escape_pipes: bool = False, fallback: str = 
     if not sanitized:
         return f"`{fallback}`" if fallback else ""
     if escape_pipes:
-        sanitized = sanitized.replace("|", "\\|")
+        sanitized = _TABLE_PIPE_RE.sub(r"\1\1\\|", sanitized)
     max_backticks = max((len(match.group(0)) for match in _BACKTICK_RUN_RE.finditer(sanitized)), default=0)
     fence = "`" * (max_backticks + 1)
     if sanitized.startswith("`") or sanitized.endswith("`") or (

@@ -1,3 +1,4 @@
+import io
 import re
 
 from rich.console import Console
@@ -451,8 +452,14 @@ _DISALLOWED_TERMINAL_CONTROL_OR_BIDI_RE = re.compile(
 def test_print_report_disables_rich_markup_and_strips_ansi_control_bidi_and_surrogates(
     monkeypatch,
 ):
-    recorded_console = Console(force_terminal=True, record=True, width=200)
-    monkeypatch.setattr(report_module, "Console", lambda *args, **kwargs: recorded_console)
+    recorded_console: Console | None = None
+
+    def _make_console(*args, **kwargs):
+        nonlocal recorded_console
+        recorded_console = Console(force_terminal=True, record=True, width=200, **kwargs)
+        return recorded_console
+
+    monkeypatch.setattr(report_module, "Console", _make_console)
 
     changed_files = [
         "src/[bold red]PWNED[/bold red][link=https://evil.com]click[/link].cpp",
@@ -539,16 +546,19 @@ def test_print_report_disables_rich_markup_and_strips_ansi_control_bidi_and_surr
         explanation=explanation,
     )
 
-    plain_text = recorded_console.export_text(styles=False)
-    styled_text = recorded_console.export_text(styles=True)
+    assert recorded_console is not None
+    plain_text = recorded_console.export_text(clear=False, styles=False)
+    styled_text = recorded_console.export_text(clear=True, styles=True)
 
     # Valid UTF-8 with zero unpaired surrogates and zero control/BiDi sequences in plain output
+    assert styled_text
     plain_text.encode("utf-8")
     styled_text.encode("utf-8")
     assert _DISALLOWED_TERMINAL_CONTROL_OR_BIDI_RE.search(plain_text) is None
 
     # Rich markup tags are preserved literally (never parsed as Rich styles or OSC-8 hyperlinks)
     assert "[bold red]PWNED[/bold red]" in plain_text
+    assert "[bold red]PWNED[/bold red]" in styled_text
     assert "[link=https://evil.com]click[/link]" in plain_text
     assert "[red]markup[/red]" in plain_text
     assert "[bold]markup[/bold]" in plain_text
@@ -566,13 +576,20 @@ def test_print_report_disables_rich_markup_and_strips_ansi_control_bidi_and_surr
     assert "\u202e" not in styled_text
     assert "\u2066" not in styled_text
     assert "\x00" not in styled_text
-    # No red foreground ANSI style injected from untrusted [bold red] markup
+    # No red foreground ANSI style injected from untrusted [bold red] markup, and no auto-highlighting
     assert "\x1b[1;31mPWNED" not in styled_text
+    assert "\x1b[4;94mhttps://evil.com" not in styled_text
 
 
 def test_print_report_hardens_advisory_unavailable_metadata_and_error(monkeypatch):
-    recorded_console = Console(force_terminal=True, record=True, width=200)
-    monkeypatch.setattr(report_module, "Console", lambda *args, **kwargs: recorded_console)
+    recorded_console: Console | None = None
+
+    def _make_console(*args, **kwargs):
+        nonlocal recorded_console
+        recorded_console = Console(force_terminal=True, record=True, width=200, **kwargs)
+        return recorded_console
+
+    monkeypatch.setattr(report_module, "Console", _make_console)
 
     risk = RiskResult(score=25, level="LOW", reasons=["Header/API files changed"])
     explanation = ExplanationResult(
@@ -585,15 +602,38 @@ def test_print_report_hardens_advisory_unavailable_metadata_and_error(monkeypatc
 
     print_report(["include/widget.hpp"], risk, explanation=explanation)
 
-    plain_text = recorded_console.export_text(styles=False)
-    styled_text = recorded_console.export_text(styles=True)
+    assert recorded_console is not None
+    plain_text = recorded_console.export_text(clear=False, styles=False)
+    styled_text = recorded_console.export_text(clear=True, styles=True)
+    assert styled_text
     plain_text.encode("utf-8")
     assert _DISALLOWED_TERMINAL_CONTROL_OR_BIDI_RE.search(plain_text) is None
     assert "[red]p[/red]" in plain_text
+    assert "[red]p[/red]" in styled_text
     assert "[bold]err[/bold]" in plain_text
     assert "[link=https://evil.com]click[/link]" in plain_text
     assert "\x1b]" not in styled_text
     assert "\x9b" not in styled_text
+
+
+def test_print_report_handles_narrow_non_utf8_console_encoding_without_crashing(monkeypatch):
+    raw_buffer = io.BytesIO()
+    cp1252_stream = io.TextIOWrapper(raw_buffer, encoding="cp1252", errors="strict")
+
+    monkeypatch.setattr(
+        report_module,
+        "Console",
+        lambda *args, **kwargs: Console(file=cp1252_stream, force_terminal=False, width=120, **kwargs),
+    )
+
+    risk = RiskResult(score=25, level="LOW", reasons=["Header/API files changed (日本語)"])
+    print_report(["src/über_日本語.cpp", "src/bad_\ud800.cpp"], risk)
+    cp1252_stream.flush()
+
+    decoded = raw_buffer.getvalue().decode("cp1252")
+    assert "PR Risk Report" in decoded
+    assert "src/über_???.cpp" in decoded
+    assert "src/bad_?.cpp" in decoded
 
 
 def _command_result(

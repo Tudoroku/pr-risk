@@ -841,3 +841,51 @@ def test_generate_advisory_explanation_sanitizes_provider_model_and_errors_on_al
     assert bad_cfg_result.status == "unavailable"
     assert bad_cfg_result.error_type == "configuration"
     json.dumps(bad_cfg_result.to_dict(), ensure_ascii=False).encode("utf-8")
+
+
+def test_direct_explanation_result_and_summary_to_dict_sanitize_controls_bidi_and_surrogates():
+    unavailable = ExplanationResult(
+        status="unavailable",
+        provider="openai\x1b[31m\u202e\ud800",
+        model="\x1b[31m\u202e",
+        error_type="response\x9b31m\x00",
+        error="Failed sk-secret-value-1234567890 \x1b]0;t\x07\u2066iso\u2069\udfff",
+    )
+    unavailable_dict = unavailable.to_dict()
+    encoded_unavail = json.dumps(unavailable_dict, ensure_ascii=False, allow_nan=False)
+    encoded_unavail.encode("utf-8")
+    assert unavailable_dict["provider"] == "openai?"
+    assert "model" not in unavailable_dict
+    assert unavailable_dict["error_type"] == "response"
+    assert "[REDACTED]" in unavailable_dict["error"]
+    assert "sk-secret-value" not in unavailable_dict["error"]
+    for forbidden in ("\x1b", "\x9b", "\x00", "\u202e", "\u2066"):
+        assert forbidden not in encoded_unavail
+
+    direct_ok = ExplanationResult(
+        status="ok",
+        summary=LLMSummary(
+            executive_summary="Summary \x1b[31mred\x1b[0m \u202ebidi\ud800",
+            reviewer_focus_areas=(
+                CitedClaim(
+                    text="Check \x9b31mc1\x00\u2066iso\u2069",
+                    evidence_ids=("API-001\x1b[0m",),
+                ),
+            ),
+            potential_regression_hypotheses=(),
+            suggested_tests=(),
+            referenced_evidence_ids=("API-001\u202e",),
+            provider="openai\x1b[31m",
+            model="gpt-4o\u202e",
+        ),
+    )
+    ok_dict = direct_ok.to_dict()
+    encoded_ok = json.dumps(ok_dict, ensure_ascii=False, allow_nan=False)
+    encoded_ok.encode("utf-8")
+    assert ok_dict["provider"] == "openai"
+    assert ok_dict["model"] == "gpt-4o"
+    assert ok_dict["executive_summary"] == "Summary red bidi?"
+    assert ok_dict["reviewer_focus_areas"] == [{"text": "Check c1iso", "evidence_ids": ["API-001"]}]
+    assert ok_dict["referenced_evidence_ids"] == ["API-001"]
+    for forbidden in ("\x1b", "\x9b", "\x00", "\u202e", "\u2066"):
+        assert forbidden not in encoded_ok

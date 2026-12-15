@@ -730,6 +730,104 @@ def test_render_markdown_report_hardens_advisory_unavailable_malicious_metadata_
     ]
 
 
+def _cmark_gfm_split_table_row(row_line: str) -> list[str]:
+    """Split a GFM table row using cmark-gfm's backslash-pair cell boundary rules."""
+    stripped = row_line.strip()
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|"):
+        # Trailing unescaped pipe terminates the row.
+        backslashes = 0
+        idx = len(stripped) - 2
+        while idx >= 0 and stripped[idx] == "\\":
+            backslashes += 1
+            idx -= 1
+        if backslashes % 2 == 0:
+            stripped = stripped[:-1]
+
+    cells: list[str] = []
+    current: list[str] = []
+    i = 0
+    while i < len(stripped):
+        ch = stripped[i]
+        if ch == "\\" and i + 1 < len(stripped):
+            # In cmark-gfm/comrak, '\\' consumes the next character as escaped,
+            # so '\\|' leaves '|' unescaped and splits the cell.
+            current.append(ch)
+            current.append(stripped[i + 1])
+            i += 2
+            continue
+        if ch == "|":
+            cells.append("".join(current).strip())
+            current = []
+            i += 1
+            continue
+        current.append(ch)
+        i += 1
+    cells.append("".join(current).strip())
+    return cells
+
+
+def test_render_markdown_report_prevents_cmark_gfm_backslash_pipe_code_span_table_breakout():
+    evidence = [
+        EvidenceItem(
+            id=r"API-001\|<script>alert(1)</script>",
+            rule=r"rule\\|[click](https://evil.com)",
+            category="api",
+            file=r"include/a\|<script>alert(1)</script>[click](https://evil.com).hpp",
+            old_file=r"include/`|`\|`\\|old.hpp",
+            old_lines=(10,),
+            new_lines=(20,),
+            observation=r"OBSERVATION_INTACT_ROW_1 a\|b a\\|c",
+            points=25,
+            confidence="deterministic",
+            kind="scoring",
+            related_ids=(r"API-002\|<img src=x onerror=alert(1)>", r"`|", r"|`"),
+        ),
+        EvidenceItem(
+            id="API-002",
+            rule="api_patch_signal",
+            category="api",
+            file="include/`\\|`<script>x</script>.hpp",
+            old_file=None,
+            old_lines=(),
+            new_lines=(5,),
+            observation="OBSERVATION_INTACT_ROW_2",
+            points=0,
+            confidence="heuristic",
+            kind="observation",
+        ),
+    ]
+
+    output = render_markdown_report(
+        risk_result=RiskResult(score=25, level="LOW", reasons=["Header/API files changed"], evidence=evidence),
+        changed_files=[r"include/a\|b.hpp"],
+        diff_stats=DiffStats(1, 5, 1, 6),
+        cmake_signals=[],
+        api_signals=[],
+        execution_result=None,
+        recommendation="normal_review",
+    )
+
+    table_lines = [line for line in output.splitlines() if line.startswith("|")]
+    assert len(table_lines) == 4  # header + separator + 2 evidence rows
+    for row_line in table_lines:
+        cells = _cmark_gfm_split_table_row(row_line)
+        assert len(cells) == 7, f"cmark-gfm split row into {len(cells)} cells: {row_line!r}"
+
+    # Verify both parser-rendered HTML and table cells preserve intact observations with zero injection
+    rendered_html, tokens, dom = _inspect_rendered_markdown(output)
+    token_types = _collect_token_types(tokens)
+    assert "html_block" not in token_types
+    assert "html_inline" not in token_types
+    assert "a" not in dom.tags
+    assert "img" not in dom.tags
+    assert "script" not in dom.tags
+    assert dom.table_row_cell_counts == [7, 7, 7]
+    assert "OBSERVATION_INTACT_ROW_1" in rendered_html
+    assert "OBSERVATION_INTACT_ROW_2" in rendered_html
+
+
 def _command_result(
     name: str,
     exit_code: int | None,

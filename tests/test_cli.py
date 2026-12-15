@@ -2541,3 +2541,35 @@ def test_analyze_hostile_files_and_malformed_provider_metadata_preserve_determin
         assert "\u202e" not in explain_out
         assert "[bold red]PWN[/bold red]" in explain_out
         assert "[bold red]M[/bold red]" in explain_out
+
+
+def test_analyze_markdown_handles_narrow_non_utf8_stdout_without_crashing(monkeypatch):
+    import io
+
+    raw_buffer = io.BytesIO()
+    cp1252_stream = io.TextIOWrapper(raw_buffer, encoding="cp1252", errors="strict")
+
+    monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", lambda **kwargs: None)
+    monkeypatch.setattr(
+        cli.git_diff,
+        "get_changed_files",
+        lambda repo, base, *, metadata=None: ["src/über_日本語.cpp"],
+    )
+    monkeypatch.setattr(cli.git_diff, "get_diff_numstat", lambda repo, base, *, metadata=None: "")
+    monkeypatch.setattr(cli.git_diff, "get_diff_patch", lambda repo, base, *, metadata=None: "")
+    monkeypatch.setattr(
+        cli.diff_stats,
+        "parse_numstat",
+        lambda _text: DiffStats(files_changed=1, lines_added=2, lines_deleted=0, total_churn=2),
+    )
+    monkeypatch.setattr(cli.cmake_analysis, "analyze_cmake_change_details", lambda _text: [])
+    monkeypatch.setattr(cli.api_change, "analyze_api_change_details", lambda _text: [])
+    monkeypatch.setattr(cli.sys, "stdout", cp1252_stream)
+
+    exit_code = cli.app(["analyze", "--repo", ".", "--base", "main", "--format", "markdown"])
+    cp1252_stream.flush()
+
+    assert exit_code == 0
+    decoded = raw_buffer.getvalue().decode("cp1252")
+    assert "## PR Risk Report" in decoded
+    assert r"- src/über\_???.cpp" in decoded

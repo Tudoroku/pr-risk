@@ -106,8 +106,12 @@ class CitedClaim:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "text": self.text,
-            "evidence_ids": list(self.evidence_ids),
+            "text": _sanitize_advisory_output_text(self.text),
+            "evidence_ids": [
+                sanitized
+                for ref_id in self.evidence_ids
+                if (sanitized := _sanitize_advisory_output_text(ref_id))
+            ],
         }
 
 
@@ -124,15 +128,19 @@ class LLMSummary:
     def to_dict(self) -> dict[str, Any]:
         return {
             "advisory": True,
-            "provider": self.provider,
-            "model": self.model,
-            "executive_summary": self.executive_summary,
+            "provider": _sanitize_metadata_value(self.provider) or "unknown",
+            "model": _sanitize_metadata_value(self.model) or "unknown",
+            "executive_summary": _sanitize_advisory_output_text(self.executive_summary),
             "reviewer_focus_areas": [claim.to_dict() for claim in self.reviewer_focus_areas],
             "potential_regression_hypotheses": [
                 claim.to_dict() for claim in self.potential_regression_hypotheses
             ],
             "suggested_tests": [claim.to_dict() for claim in self.suggested_tests],
-            "referenced_evidence_ids": list(self.referenced_evidence_ids),
+            "referenced_evidence_ids": [
+                sanitized
+                for ref_id in self.referenced_evidence_ids
+                if (sanitized := _sanitize_advisory_output_text(ref_id))
+            ],
         }
 
 
@@ -151,16 +159,24 @@ class ExplanationResult:
     def to_dict(self) -> dict[str, Any]:
         if self.status == "ok" and self.summary is not None:
             return {"status": "ok", **self.summary.to_dict()}
+        sanitized_error_type = _sanitize_metadata_value(self.error_type) or "error"
+        sanitized_error = (
+            _sanitize_error_message(self.error)
+            if isinstance(self.error, str)
+            else "Advisory AI summary unavailable."
+        )
         payload: dict[str, Any] = {
             "status": "unavailable",
             "advisory": True,
-            "error_type": self.error_type or "error",
-            "error": self.error or "Advisory AI summary unavailable.",
+            "error_type": sanitized_error_type,
+            "error": sanitized_error,
         }
-        if self.provider is not None:
-            payload["provider"] = self.provider
-        if self.model is not None:
-            payload["model"] = self.model
+        sanitized_provider = _sanitize_metadata_value(self.provider)
+        sanitized_model = _sanitize_metadata_value(self.model)
+        if sanitized_provider is not None:
+            payload["provider"] = sanitized_provider
+        if sanitized_model is not None:
+            payload["model"] = sanitized_model
         return payload
 
 
@@ -196,8 +212,8 @@ def build_summary_input(
             if risk_result.uncapped_score is not None
             else risk_result.score
         ),
-        level=risk_result.level,
-        recommendation=recommendation,
+        level=_sanitize_untrusted_text(risk_result.level, MAX_FIELD_CHARS),
+        recommendation=_sanitize_untrusted_text(recommendation, MAX_FIELD_CHARS),
         diff_stats=asdict(diff_stats),
         changed_files=sanitized_files,
         changed_files_truncated=changed_files_truncated,
@@ -610,18 +626,18 @@ def _prune_dangling_related_ids(serialized_evidence: list[dict[str, Any]]) -> No
 
 def _serialize_evidence_item(item: EvidenceItem) -> dict[str, Any]:
     return {
-        "id": item.id,
-        "kind": item.kind,
-        "rule": item.rule,
-        "category": item.category,
+        "id": _sanitize_advisory_output_text(item.id),
+        "kind": _sanitize_untrusted_text(item.kind, MAX_FIELD_CHARS),
+        "rule": _sanitize_untrusted_text(item.rule, MAX_FIELD_CHARS),
+        "category": _sanitize_untrusted_text(item.category, MAX_FIELD_CHARS),
         "file": _sanitize_untrusted_text(item.file, MAX_FIELD_CHARS) if item.file else None,
         "old_file": _sanitize_untrusted_text(item.old_file, MAX_FIELD_CHARS) if item.old_file else None,
         "old_lines": list(item.old_lines),
         "new_lines": list(item.new_lines),
         "observation": _sanitize_untrusted_text(item.observation, MAX_FIELD_CHARS),
         "points": item.points,
-        "confidence": item.confidence,
-        "related_ids": list(item.related_ids),
+        "confidence": _sanitize_untrusted_text(item.confidence, MAX_FIELD_CHARS),
+        "related_ids": [_sanitize_advisory_output_text(ref_id) for ref_id in item.related_ids],
     }
 
 
@@ -669,6 +685,13 @@ def _strip_control_and_bidi(text: str) -> str:
     return " ".join(sanitized.split())
 
 
+def _sanitize_advisory_output_text(text: str) -> str:
+    if not isinstance(text, str):
+        return ""
+    safe_utf8 = text.encode("utf-8", errors="replace").decode("utf-8")
+    return _strip_control_and_bidi(safe_utf8)
+
+
 def _sanitize_untrusted_text(text: str, max_len: int) -> str:
     """Apply best-effort sanitization to untrusted repository text."""
     sanitized = text.encode("utf-8", errors="replace").decode("utf-8")
@@ -690,7 +713,7 @@ def _reject_invalid_unicode(text: str, context: str) -> None:
 
 
 def _compact_json(payload: dict[str, Any]) -> str:
-    return json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+    return json.dumps(payload, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
 
 def _require_non_empty_string(data: dict[str, Any], key: str, *, max_len: int) -> str:
