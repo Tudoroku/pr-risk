@@ -231,9 +231,9 @@ Provider configuration uses environment variables:
 
 ### Privacy Boundaries & Non-Authoritative Guardrails
 
-- **Minimized outbound payload (only when `--explain` is passed):** `pr-risk` sends only a minimized structured JSON payload wrapped in `<untrusted_pr_evidence>` delimiters containing `score`, `uncapped_score`, `level`, `recommendation`, `diff_stats`, sanitized/truncated `changed_files` (up to 50), prioritized/sanitized `evidence` items (up to 60, preserving execution and scoring items ahead of observations within `PR_RISK_LLM_MAX_INPUT_CHARS`), truncation counters, and high-level execution status (`run`, `executor`, `build_status`, `test_status`, `test_skip_reason`). Best-effort control-character stripping, delimiter escaping, and common secret-prefix redaction are applied as defense-in-depth.
+- **Minimized outbound payload (only when `--explain` is passed):** `pr-risk` sends only a minimized structured JSON payload wrapped in `<untrusted_pr_evidence>` delimiters containing `score`, `uncapped_score`, `level`, `recommendation`, `diff_stats`, sanitized/truncated `changed_files` (up to `50` entries, `240` chars per text field), prioritized/sanitized `evidence` items (up to `60`, preserving execution and scoring items ahead of observations within `PR_RISK_LLM_MAX_INPUT_CHARS`), truncation counters (`changed_files_truncated`, `evidence_truncated`), and high-level execution status (`run`, `executor`, `build_status`, `test_status`, `test_skip_reason`). Best-effort control-character stripping, delimiter escaping, and common secret-prefix redaction are applied as defense-in-depth.
 - **Never sent to external LLM providers:** Raw repository source code, raw unified Git diffs/patches, captured build/test `stdout`/`stderr`, configured shell command strings (`[commands].build` / `[commands].test`), and local secrets/credentials.
-- **Zero-tool & strict citation contract:** Requests pass no tools or functions to the model. Every claim in `reviewer_focus_areas`, `potential_regression_hypotheses`, and `suggested_tests` must cite valid deterministic `evidence` IDs present in the analyzed payload; unknown or fabricated IDs are rejected.
+- **Zero-tool & strict citation contract:** Requests pass no tools or functions to the model. When deterministic `evidence` is present, every claim in `reviewer_focus_areas`, `potential_regression_hypotheses`, and `suggested_tests` must cite valid deterministic `evidence` IDs present in the analyzed payload; unknown or fabricated IDs are always rejected.
 - **Advisory only — never authoritative:** AI summaries are qualitative review aids, not formal verification, not ABI analysis, and never score determinants. Enabling `--explain`, disabling it, or hitting an LLM error never changes `score`, `uncapped_score`, `level`, `recommendation`, `reasons`, `evidence`, or `--ci` exit status.
 - **Graceful degradation:** If `httpx` is not installed, credentials or env settings are missing/invalid, the provider times out or returns HTTP/network errors, or the response fails strict JSON/evidence-ID validation, `pr-risk` still emits the full deterministic report with an explicit `unavailable` advisory notice (`error_type`: `configuration`, `timeout`, `provider`, `response`, or `unexpected`) and exits using only the deterministic CLI/CI rules.
 
@@ -395,7 +395,7 @@ Evidence:
 - [CMAKE-002] (observation, heuristic) CMake patch signal: Link dependencies changed (target_link_libraries) [CMakeLists.txt (new:12)]
 - [CMAKE-003] (+15, heuristic) CMake patch signals detected: Link dependencies changed (refs: CMAKE-002)
 - [CMAKE-004] (+20, heuristic) Build/link/package configuration changed: Link dependencies changed (refs: CMAKE-002)
-- [API-002] (observation, heuristic) API-like header change detected in include/widget.hpp (function_declaration) [include/widget.hpp (new:18)]
+- [API-002] (observation, heuristic) API-like header change detected in include/widget.hpp (function) [include/widget.hpp (new:18)]
 - [API-003] (+15, heuristic) API-like header changes detected (include/widget.hpp) (refs: API-002)
 - [DIFF-001] (+10, deterministic) Large diff: 145 changed lines
 Patch Signals:
@@ -495,7 +495,7 @@ When `--explain` is passed, `explanation` uses one of two shapes:
 }
 ```
 
-If `--explain` cannot complete (for example, missing `httpx`, missing API key, timeout, or invalid LLM JSON), deterministic output is preserved and `explanation` degrades cleanly to:
+If `--explain` cannot complete (for example, missing `httpx`, missing API key, timeout, or invalid LLM JSON), deterministic output is preserved and `explanation` degrades cleanly to (with `provider` and `model` included when resolved before the failure):
 
 ```json
 {
@@ -735,7 +735,7 @@ Example:
       "old_file": null,
       "old_lines": [],
       "new_lines": [18],
-      "observation": "API-like header change detected in include/widget.hpp (function_declaration)",
+      "observation": "API-like header change detected in include/widget.hpp (function)",
       "points": 0,
       "confidence": "heuristic",
       "related_ids": []

@@ -57,9 +57,10 @@ policy weights, thresholds, or CI settings. Local runs continue to default to
 `--diff-mode working-tree` (`git diff BASE`).
 
 `--format markdown` writes the report to stdout, including the deterministic
-risk score (`score` and `uncapped_score` when capped), recommendation, reasons,
-structured `Evidence` table (`ID`, `Kind`, `Rule`, `Points`, `Confidence`,
-`Location`, `Observation`), changed files, diff stats, and patch signals. `tee`
+risk score (and `uncapped_score` when capped, starting in `v0.9.0`),
+recommendation, reasons, structured `Evidence` table (`ID`, `Kind`, `Rule`,
+`Points`, `Confidence`, `Location`, `Observation`, starting in `v0.9.0`),
+changed files, diff stats, and patch signals. `tee`
 both shows it in the job log and appends it to `GITHUB_STEP_SUMMARY`, which
 GitHub renders on the run summary page. Writing a summary requires no API call
 or additional token. Explicit `shell: bash` enables `pipefail`, preserving
@@ -228,9 +229,9 @@ Privacy, security, and CI guarantees for `--explain`:
 - **Minimized data only:** `pr-risk` sends only a minimized JSON payload
   containing the deterministic score/level/recommendation, diff stats, sanitized
   changed file paths, prioritized structured `evidence` items, and high-level
-  execution status (`passed`/`failed`/`timed_out`/`skipped`). It never sends raw
-  repository source code, raw unified diffs, configured build/test command
-  strings, or captured build/test stdout/stderr.
+  execution status (`passed`/`failed`/`timed_out`/`skipped`/`not_configured`).
+  It never sends raw repository source code, raw unified diffs, configured
+  build/test command strings, or captured build/test stdout/stderr.
 - **Advisory and CI-invariant:** `--explain` never modifies `score`,
   `uncapped_score`, `level`, `recommendation`, `evidence`, or `--ci --fail-on`
   exit status. Requests pass zero tools to the model, and every claim must cite

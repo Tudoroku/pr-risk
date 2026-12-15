@@ -72,13 +72,13 @@ risk gate. Local analysis continues to default to `--diff-mode working-tree`
 (`git diff BASE`).
 
 The Markdown report is saved as `pr-risk.md` for download and includes the
-deterministic risk score (`score` and `uncapped_score` when capped),
-recommendation, reasons, structured `Evidence` table, changed files, diff stats,
-and patch signals. GitLab has no equivalent of GitHub's `GITHUB_STEP_SUMMARY`
-for these reports: use artifacts or job logs. To print Markdown directly in the
-log, remove `> pr-risk.md`; that does not create the file for the artifact.
-Direct redirection preserves the CLI exit status without a pipeline through
-`tee`.
+deterministic risk score (and `uncapped_score` when capped, starting in
+`v0.9.0`), recommendation, reasons, structured `Evidence` table (starting in
+`v0.9.0`), changed files, diff stats, and patch signals. GitLab has no
+equivalent of GitHub's `GITHUB_STEP_SUMMARY` for these reports: use artifacts
+or job logs. To print Markdown directly in the log, remove `> pr-risk.md`; that
+does not create the file for the artifact. Direct redirection preserves the CLI
+exit status without a pipeline through `tee`.
 
 ## JSON artifacts and CI thresholds
 
@@ -226,10 +226,10 @@ script:
 Privacy, security, and CI guarantees for `--explain`:
 
 - **Minimized payload only:** `pr-risk` sends only minimized structured evidence
-  metadata (score, level, recommendation, diff stats, sanitized changed file
-  paths, prioritized `evidence` items, and high-level execution status). It
-  never sends raw source files, raw unified diffs, shell command strings, or
-  captured build/test stdout/stderr.
+  metadata (`score`, `uncapped_score`, `level`, `recommendation`, diff stats,
+  sanitized changed file paths, prioritized `evidence` items, and high-level
+  execution status). It never sends raw source files, raw unified diffs, shell
+  command strings, or captured build/test stdout/stderr.
 - **Advisory and CI-invariant:** AI output never alters `score`,
   `uncapped_score`, `level`, `recommendation`, `evidence`, or `--ci --fail-on`
   exit codes. Requests pass zero tools and strictly validate cited evidence IDs.
