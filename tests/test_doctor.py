@@ -245,11 +245,110 @@ def test_init_config_has_no_llm_imports_and_doctor_imports_llm_lazily():
             assert "llm" not in (node.module or "")
             assert not any("llm" in alias.name or "httpx" in alias.name for alias in node.names)
 
-    doctor_tree = ast.parse((src_dir / "doctor.py").read_text(encoding="utf-8"))
-    for node in doctor_tree.body:
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            names = [alias.name for alias in node.names]
-            module = getattr(node, "module", "") or ""
-            assert "llm_provider" not in module and "llm_provider" not in names
-            assert "llm_summary" not in module and "llm_summary" not in names
-            assert "httpx" not in module and "httpx" not in names
+    for lazy_module in ("doctor.py", "cli.py"):
+        tree = ast.parse((src_dir / lazy_module).read_text(encoding="utf-8"))
+        for node in tree.body:
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                names = [alias.name for alias in node.names]
+                module = getattr(node, "module", "") or ""
+                assert "llm_provider" not in module and "llm_provider" not in names, lazy_module
+                assert "llm_summary" not in module and "llm_summary" not in names, lazy_module
+                assert "httpx" not in module and "httpx" not in names, lazy_module
+
+    # Core deterministic modules must remain completely free of LLM/httpx imports
+    core_modules = (
+        "api_change.py",
+        "cmake_analysis.py",
+        "config.py",
+        "diff_stats.py",
+        "docker_runner.py",
+        "git_diff.py",
+        "patch.py",
+        "recommendation.py",
+        "risk.py",
+        "runner.py",
+    )
+    for filename in core_modules:
+        tree = ast.parse((src_dir / filename).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert "llm" not in alias.name and "httpx" not in alias.name, filename
+            elif isinstance(node, ast.ImportFrom):
+                assert "llm" not in (node.module or ""), filename
+                assert not any("llm" in alias.name or "httpx" in alias.name for alias in node.names), filename
+
+
+def test_check_repository_edge_cases_bare_subdir_file_and_head_timeout(tmp_path, monkeypatch):
+    regular_file = tmp_path / "not_a_dir.txt"
+    regular_file.write_text("hi", encoding="utf-8")
+    file_check = doctor.check_repository(regular_file)
+    assert file_check.status == "error"
+    assert "not a directory" in file_check.detail
+
+    git_missing = doctor.check_repository(tmp_path, git_available=False)
+    assert git_missing.status == "error"
+    assert "git executable is unavailable" in git_missing.detail
+
+    # Bare Git repository must fail working-tree check
+    bare = tmp_path / "bare.git"
+    subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
+    bare_check = doctor.check_repository(bare)
+    assert bare_check.status == "error"
+    assert "Not a Git working tree" in bare_check.detail
+
+    # Subdirectory inside a real Git repository must pass
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for cmd in (
+        ["init", "-b", "main"],
+        ["config", "user.email", "test@example.com"],
+        ["config", "user.name", "Test User"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True, capture_output=True)
+    subdir = repo / "src" / "nested"
+    subdir.mkdir(parents=True)
+    (subdir / "main.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "initial"], check=True, capture_output=True)
+
+    subdir_check = doctor.check_repository(subdir)
+    assert subdir_check.status == "ok"
+    assert "HEAD" in subdir_check.detail
+
+    # Timeout during HEAD verification must report error, not false "no commits yet" warning
+    def fake_probe(args):
+        if "--is-inside-work-tree" in args:
+            return _completed(0, stdout="true\n"), None
+        if "--show-toplevel" in args:
+            return _completed(0, stdout=str(repo) + "\n"), None
+        return None, "git command timed out after 10s"
+
+    monkeypatch.setattr(doctor, "_run_probe", fake_probe)
+    timeout_check = doctor.check_repository(repo)
+    assert timeout_check.status == "error"
+    assert "timed out" in timeout_check.detail
+
+
+def test_check_llm_malformed_url_and_invalid_port_do_not_crash_or_leak_secrets(monkeypatch):
+    _clear_llm_env(monkeypatch)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
+
+    monkeypatch.setenv("PR_RISK_LLM_BASE_URL", "https://user:SECRET_IPV6_PASS@[bad")
+    malformed = doctor.check_llm()
+    assert malformed.status == "warn"
+    assert malformed.required is False
+    assert "invalid LLM configuration" in malformed.detail
+    assert "SECRET_IPV6_PASS" not in malformed.detail
+
+    monkeypatch.setenv("PR_RISK_LLM_BASE_URL", "https://custom.example.com:badport/v1?key=SECRET_PORT_KEY")
+    bad_port = doctor.check_llm()
+    assert bad_port.status == "warn"
+    assert "invalid LLM configuration" in bad_port.detail
+    assert "SECRET_PORT_KEY" not in bad_port.detail
+
+    # httpx installed + default endpoint + no key
+    monkeypatch.delenv("PR_RISK_LLM_BASE_URL", raising=False)
+    no_key = doctor.check_llm()
+    assert no_key.status == "warn"
+    assert "PR_RISK_LLM_API_KEY or OPENAI_API_KEY" in no_key.detail

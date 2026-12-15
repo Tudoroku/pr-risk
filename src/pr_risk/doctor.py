@@ -128,7 +128,16 @@ def check_repository(repo_path: Path, *, git_available: bool = True) -> DoctorCh
     if top_result is not None and top_result.returncode == 0 and top_result.stdout.strip():
         toplevel = top_result.stdout.strip()
 
-    head_result, _ = _run_probe(["git", "-C", str(repo_path), "rev-parse", "--short", "--verify", "HEAD"])
+    head_result, head_error = _run_probe(
+        ["git", "-C", str(repo_path), "rev-parse", "--short", "--verify", "HEAD"]
+    )
+    if head_error is not None:
+        return DoctorCheck(
+            name="repository",
+            status="error",
+            required=True,
+            detail=f"Git working tree detected ({toplevel}), but could not inspect HEAD ({head_error})",
+        )
     if head_result is None or head_result.returncode != 0 or not head_result.stdout.strip():
         return DoctorCheck(
             name="repository",
@@ -157,7 +166,11 @@ def check_docker() -> DoctorCheck:
         )
     assert version_result is not None
     if version_result.returncode != 0:
-        detail = _first_line(version_result.stderr) or "docker --version failed"
+        detail = (
+            _first_line(version_result.stderr)
+            or _first_line(version_result.stdout)
+            or "docker --version failed"
+        )
         return DoctorCheck(
             name="docker",
             status="warn",

@@ -660,3 +660,81 @@ def test_validate_config_supports_explicit_file_and_git_ref(tmp_path):
     bad_ref = validate_config(repo, config_ref="nonexistent-ref")
     assert bad_ref.valid is False
     assert any("Could not read nonexistent-ref:.pr-risk.toml" in err for err in bad_ref.errors)
+
+
+def test_validate_config_handles_invalid_executor_with_docker_section(tmp_path):
+    # Invalid executor + invalid [docker] fields collects both errors
+    _write_config(
+        tmp_path,
+        '[execution]\nexecutor = "podman"\n'
+        '[docker]\nimage = ""\nworkdir = ""\nextra = 1\n',
+    )
+    res_bad = validate_config(tmp_path)
+    assert res_bad.valid is False
+    assert any("execution.executor" in err for err in res_bad.errors)
+    assert any("docker.image" in err for err in res_bad.errors)
+    assert any("docker.workdir" in err for err in res_bad.errors)
+    assert any("Unknown setting docker.extra" in err for err in res_bad.errors)
+
+    # Invalid executor + [docker] without image reports executor error and missing-image warning
+    _write_config(
+        tmp_path,
+        '[execution]\nexecutor = "podman"\n'
+        '[docker]\nworkdir = "/work"\n',
+    )
+    res_warn = validate_config(tmp_path)
+    assert res_warn.valid is False
+    assert any("execution.executor" in err for err in res_warn.errors)
+    assert any("without docker.image" in warn for warn in res_warn.warnings)
+
+
+def test_validate_config_rejects_non_table_sections_invalid_toml_and_bad_policy_values(tmp_path):
+    # Invalid TOML syntax
+    _write_config(tmp_path, "[broken\n")
+    bad_toml = validate_config(tmp_path)
+    assert bad_toml.valid is False
+    assert any("Invalid TOML" in err for err in bad_toml.errors)
+
+    # Non-table sections
+    _write_config(
+        tmp_path,
+        'policy = "bad"\n'
+        'commands = ["cmake"]\n'
+        'execution = 123\n'
+        'docker = "cpp:latest"\n'
+        "ci = true\n",
+    )
+    non_tables = validate_config(tmp_path)
+    assert non_tables.valid is False
+    for section in ("policy", "commands", "execution", "docker", "ci"):
+        assert any(f"Config section [{section}] must be a table" in err for err in non_tables.errors)
+
+    # Unknown policy subsection, non-table subsection, bool weight, and out-of-range limit
+    _write_config(
+        tmp_path,
+        "[policy]\n"
+        "extra_sub = 1\n"
+        'weights = "not-a-table"\n'
+        "[policy.thresholds]\n"
+        "medium = 0\n"
+        "unknown_thresh = 10\n"
+        "[policy.limits]\n"
+        "max_source_score = true\n"
+        "extra_limit = 5\n",
+    )
+    bad_policy = validate_config(tmp_path)
+    assert bad_policy.valid is False
+    assert any("Unknown policy setting policy.extra_sub" in err for err in bad_policy.errors)
+    assert any("Config section [policy.weights] must be a table" in err for err in bad_policy.errors)
+    assert any("policy.thresholds.medium" in err for err in bad_policy.errors)
+    assert any("Unknown policy setting policy.thresholds.unknown_thresh" in err for err in bad_policy.errors)
+    assert any("policy.limits.max_source_score" in err for err in bad_policy.errors)
+    assert any("Unknown policy setting policy.limits.extra_limit" in err for err in bad_policy.errors)
+
+    # Checkout .pr-risk.toml is a directory
+    dir_repo = tmp_path / "dir_repo"
+    dir_repo.mkdir()
+    (dir_repo / ".pr-risk.toml").mkdir()
+    dir_checkout = validate_config(dir_repo)
+    assert dir_checkout.valid is False
+    assert any("is a directory" in err for err in dir_checkout.errors)

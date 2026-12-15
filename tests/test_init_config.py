@@ -188,3 +188,108 @@ def test_init_config_file_errors_on_missing_or_invalid_paths(tmp_path):
     dir_config.mkdir()
     with pytest.raises(init_config.InitError, match="is a directory"):
         init_config.init_config_file(tmp_path, force=True)
+
+
+def test_detect_cmake_presets_handles_utf8_bom_invalid_encoding_and_unsafe_names(tmp_path):
+    # UTF-8 BOM in CMakePresets.json must parse cleanly
+    bom_payload = json.dumps(
+        {
+            "version": 6,
+            "buildPresets": [{"name": "bom-build"}],
+            "testPresets": [{"name": "bom-test"}],
+        }
+    ).encode("utf-8")
+    (tmp_path / "CMakePresets.json").write_bytes(b"\xef\xbb\xbf" + bom_payload)
+
+    # Invalid UTF-8 bytes in CMakeUserPresets.json emit a warning without failing
+    (tmp_path / "CMakeUserPresets.json").write_bytes(b"\xff\xfe\x00not-utf8")
+
+    detection = init_config.detect_cmake_presets(tmp_path)
+    assert detection.source_files == ("CMakePresets.json",)
+    assert detection.build_presets == ("bom-build",)
+    assert detection.test_presets == ("bom-test",)
+    assert any("CMakeUserPresets.json" in w and "could not read file" in w for w in detection.warnings)
+
+    # Trailing/leading control chars, Unicode line breaks, C1 controls, and unpaired surrogates
+    # must all be rejected without crashing write_text(encoding="utf-8")
+    (tmp_path / "CMakeUserPresets.json").unlink()
+    (tmp_path / "CMakePresets.json").write_text(
+        '{"version": 6, "buildPresets": ['
+        '{"name": "trailing\\n"}, '
+        '{"name": "\\tleading"}, '
+        '{"name": "line\\u2028sep"}, '
+        '{"name": "nel\\u0085ctrl"}, '
+        '{"name": "\\ud800"}, '
+        '{"name": "safe-build"}'
+        "]}",
+        encoding="utf-8",
+    )
+
+    result = init_config.init_config_file(tmp_path)
+    assert result.detection.build_presets == ("safe-build",)
+    assert len(result.detection.warnings) == 5
+    assert all("unsafe preset name" in w for w in result.detection.warnings)
+    assert config.validate_config(tmp_path).valid is True
+
+
+def test_init_config_uncommented_commands_are_valid_toml_for_special_and_unicode_presets(tmp_path):
+    (tmp_path / "CMakePresets.json").write_text(
+        json.dumps(
+            {
+                "version": 6,
+                "buildPresets": [{"name": 'Debug "Fast" \\x64 🚀'}],
+                "testPresets": [{"name": "Test Suite (Release)"}],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    result = init_config.init_config_file(tmp_path)
+    content = result.config_path.read_text(encoding="utf-8")
+    uncommented = content.replace("# build = ", "build = ").replace("# test = ", "test = ")
+
+    parsed = tomllib.loads(uncommented)
+    assert "Debug" in parsed["commands"]["build"]
+    assert "🚀" in parsed["commands"]["build"]
+    assert parsed["commands"]["test"] == 'ctest --preset "Test Suite (Release)" --output-on-failure'
+
+    result.config_path.write_text(uncommented, encoding="utf-8")
+    assert config.validate_config(tmp_path).valid is True
+
+
+def test_init_config_handles_symlinks_safely(tmp_path):
+    target_outside = tmp_path / "outside.toml"
+    target_outside.write_text("# external file\n", encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    broken_preset = repo / "CMakePresets.json"
+    config_link = repo / ".pr-risk.toml"
+    try:
+        broken_preset.symlink_to(tmp_path / "does-not-exist.json")
+        config_link.symlink_to(target_outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not permitted in this environment")
+
+    # Existing symlink without --force must be refused
+    with pytest.raises(init_config.InitError, match="already exists"):
+        init_config.init_config_file(repo)
+
+    # With --force, replace the symlink itself without modifying the external target
+    result = init_config.init_config_file(repo, force=True)
+    assert result.overwritten is True
+    assert not config_link.is_symlink()
+    assert target_outside.read_text(encoding="utf-8") == "# external file\n"
+    assert any("CMakePresets.json" in w and "broken symlink" in w for w in result.detection.warnings)
+
+    # Broken symlink for .pr-risk.toml must also be refused without --force and replaced with --force
+    config_link.unlink()
+    config_link.symlink_to(tmp_path / "nonexistent-dir" / "target.toml")
+    with pytest.raises(init_config.InitError, match="already exists"):
+        init_config.init_config_file(repo)
+
+    forced = init_config.init_config_file(repo, force=True)
+    assert forced.overwritten is True
+    assert not config_link.is_symlink()
+    assert config.validate_config(repo).valid is True

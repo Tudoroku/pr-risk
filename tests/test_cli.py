@@ -2597,3 +2597,47 @@ def test_cli_doctor_healthy_unhealthy_and_secret_non_leakage(tmp_path, capsys, m
     assert secret_val not in captured.err
     assert "xyz987654" not in captured.out
     assert "abc123456" not in captured.out
+    assert captured.out.isascii()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["init", "--unknown-flag"],
+        ["config", "unknown-subcommand"],
+        ["config", "validate", "--unknown-flag"],
+        ["doctor", "--unknown-flag"],
+    ],
+)
+def test_ergonomics_subcommands_reject_invalid_args_with_exit_2(argv):
+    with pytest.raises(SystemExit) as exc_info:
+        cli.app(argv)
+
+    assert exc_info.value.code == 2
+
+
+def test_cli_config_validate_prints_warnings_for_valid_and_invalid_configs(tmp_path, capsys):
+    warn_only = tmp_path / "warn_only.toml"
+    warn_only.write_text(
+        '[commands]\nbuild = "   "\n[execution]\nexecutor = "local"\n[docker]\nworkdir = "/work"\n',
+        encoding="utf-8",
+    )
+    ok_exit = cli.app(["config", "validate", "--config", str(warn_only)])
+    assert ok_exit == 0
+    ok_captured = capsys.readouterr()
+    assert "Config OK" in ok_captured.out
+    assert "Docker: not configured" in ok_captured.out
+    assert "warning:" in ok_captured.out
+    assert ok_captured.err == ""
+
+    invalid_with_warn = tmp_path / "invalid_with_warn.toml"
+    invalid_with_warn.write_text(
+        '[commands]\nbuild = "  "\n[ci]\nfail_on = "invalid"\n',
+        encoding="utf-8",
+    )
+    bad_exit = cli.app(["config", "validate", "--config", str(invalid_with_warn)])
+    assert bad_exit == 1
+    bad_captured = capsys.readouterr()
+    assert "Config INVALID" in bad_captured.err
+    assert "ci.fail_on" in bad_captured.err
+    assert "warning:" in bad_captured.err

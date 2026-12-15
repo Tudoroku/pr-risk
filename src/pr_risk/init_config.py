@@ -46,14 +46,20 @@ def detect_cmake_presets(repo_path: Path) -> CMakePresetDetection:
 
     for filename in PRESET_FILES:
         preset_path = repo_path / filename
+        if preset_path.is_symlink() and not preset_path.exists():
+            warnings.append(f"Skipped {filename}: broken symlink")
+            continue
         if not preset_path.exists():
             continue
         if preset_path.is_dir():
             warnings.append(f"Skipped {filename}: expected a file, found a directory")
             continue
+        if not preset_path.is_file():
+            warnings.append(f"Skipped {filename}: expected a regular file")
+            continue
 
         try:
-            raw_text = preset_path.read_text(encoding="utf-8")
+            raw_text = preset_path.read_text(encoding="utf-8-sig")
         except (OSError, UnicodeDecodeError) as exc:
             warnings.append(f"Skipped {filename}: could not read file ({exc})")
             continue
@@ -133,8 +139,8 @@ def render_starter_config(detection: CMakePresetDetection) -> str:
         "",
         "[commands]",
         *command_comments,
-        f"# build = {json.dumps(build_cmd)}",
-        f"# test = {json.dumps(test_cmd)}",
+        f"# build = {json.dumps(build_cmd, ensure_ascii=False)}",
+        f"# test = {json.dumps(test_cmd, ensure_ascii=False)}",
         "",
         "[execution]",
         "timeout_seconds = 300",
@@ -177,7 +183,8 @@ def init_config_file(repo_path: Path, *, force: bool = False) -> InitResult:
         raise InitError(f"Repository path is not a directory: {repo_path}")
 
     config_path = repo_path / ".pr-risk.toml"
-    existed = config_path.exists()
+    is_symlink = config_path.is_symlink()
+    existed = config_path.exists() or is_symlink
     if existed:
         if config_path.is_dir():
             raise InitError(f"Cannot write {config_path}: path is a directory")
@@ -188,6 +195,8 @@ def init_config_file(repo_path: Path, *, force: bool = False) -> InitResult:
     content = render_starter_config(detection)
 
     try:
+        if is_symlink:
+            config_path.unlink()
         config_path.write_text(content, encoding="utf-8", newline="\n")
     except OSError as exc:
         raise InitError(f"Could not write {config_path}: {exc.strerror or exc}") from exc
@@ -221,18 +230,24 @@ def _extract_preset_names(
         raw_name = entry.get("name")
         if not isinstance(raw_name, str):
             continue
+        if _has_unsafe_chars(raw_name):
+            warnings.append(f"Skipped unsafe preset name in {filename} '{section}'")
+            continue
         name = raw_name.strip()
         if not name:
-            continue
-        if _has_control_chars(name):
-            warnings.append(f"Skipped unsafe preset name in {filename} '{section}'")
             continue
         if name not in target:
             target.append(name)
 
 
-def _has_control_chars(value: str) -> bool:
-    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+def _has_unsafe_chars(value: str) -> bool:
+    return any(
+        ord(ch) < 32
+        or 0x7F <= ord(ch) <= 0x9F
+        or ch in ("\u2028", "\u2029")
+        or 0xD800 <= ord(ch) <= 0xDFFF
+        for ch in value
+    )
 
 
 def _format_preset_arg(preset_name: str) -> str:

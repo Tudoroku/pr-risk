@@ -173,12 +173,19 @@ def validate_max_input_chars(max_input_chars: int) -> int:
 
 def validate_base_url(base_url: str) -> str:
     cleaned = base_url.strip().rstrip("/")
-    parsed = urlparse(cleaned)
-    if parsed.username is not None or parsed.password is not None:
+    try:
+        parsed = urlparse(cleaned)
+        username = parsed.username
+        password = parsed.password
+        hostname = parsed.hostname
+        _ = parsed.port
+    except ValueError as exc:
+        raise LLMConfigurationError("base_url is not a valid URL") from exc
+    if username is not None or password is not None:
         raise LLMConfigurationError("base_url must not contain embedded credentials")
     if parsed.scheme == "https" and parsed.netloc:
         return cleaned
-    if parsed.scheme == "http" and parsed.hostname in _LOOPBACK_HOSTS:
+    if parsed.scheme == "http" and hostname in _LOOPBACK_HOSTS:
         return cleaned
     raise LLMConfigurationError(
         "base_url must use https:// (or http:// only for localhost/loopback endpoints)"
