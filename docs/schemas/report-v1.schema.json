@@ -1,0 +1,881 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/Tudoroku/pr-risk/main/docs/schemas/report-v1.schema.json",
+  "title": "pr-risk JSON Report (v1.0)",
+  "description": "Formal JSON Schema for the v1.0 output contract emitted by `pr-risk analyze --format json`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "score",
+    "uncapped_score",
+    "level",
+    "recommendation",
+    "changed_files",
+    "diff_stats",
+    "reasons",
+    "evidence",
+    "patch_signals",
+    "execution"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0",
+      "description": "JSON report contract version."
+    },
+    "score": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100,
+      "description": "Deterministic risk score capped at 100."
+    },
+    "uncapped_score": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Exact sum of all deterministic evidence points prior to capping at 100."
+    },
+    "level": {
+      "type": "string",
+      "enum": [
+        "LOW",
+        "MEDIUM",
+        "HIGH"
+      ],
+      "description": "Deterministic risk level derived from score and configured thresholds."
+    },
+    "recommendation": {
+      "type": "string",
+      "enum": [
+        "do_not_merge_until_build_passes",
+        "do_not_merge_until_tests_pass",
+        "investigate_execution_timeout",
+        "require_senior_review",
+        "careful_review",
+        "normal_review"
+      ],
+      "description": "Deterministic merge/review recommendation."
+    },
+    "changed_files": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Changed file paths extracted from Git diff."
+    },
+    "diff_stats": {
+      "$ref": "#/$defs/diffStats"
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Human-readable deterministic reasons contributing to the score."
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/evidenceItem"
+      },
+      "description": "Structured deterministic scoring and observation evidence items."
+    },
+    "patch_signals": {
+      "$ref": "#/$defs/patchSignals"
+    },
+    "execution": {
+      "$ref": "#/$defs/execution"
+    },
+    "metadata": {
+      "$ref": "#/$defs/metadata"
+    },
+    "explanation": {
+      "$ref": "#/$defs/explanation"
+    }
+  },
+  "$defs": {
+    "gitSha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$",
+      "description": "Full Git commit object hash (40-char SHA-1 or 64-char SHA-256 hex)."
+    },
+    "nullableGitSha": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/gitSha"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "evidenceId": {
+      "type": "string",
+      "pattern": "^(CMAKE|API|SRC|DIR|TEST|DIFF|EXEC)-[0-9]{3,}$",
+      "description": "Stable category-prefixed evidence identifier."
+    },
+    "diffStats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "files_changed",
+        "lines_added",
+        "lines_deleted",
+        "total_churn",
+        "binary_files_changed"
+      ],
+      "properties": {
+        "files_changed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "lines_added": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "lines_deleted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_churn": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "binary_files_changed": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "evidenceItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "rule",
+        "category",
+        "file",
+        "old_file",
+        "old_lines",
+        "new_lines",
+        "observation",
+        "points",
+        "confidence",
+        "related_ids"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/evidenceId"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "scoring",
+            "observation"
+          ]
+        },
+        "rule": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "cmake",
+            "api",
+            "source",
+            "directory",
+            "tests",
+            "diff",
+            "execution"
+          ]
+        },
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "old_file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "old_lines": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "new_lines": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "observation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "points": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "confidence": {
+          "type": "string",
+          "enum": [
+            "deterministic",
+            "heuristic",
+            "execution"
+          ]
+        },
+        "related_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceId"
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "observation"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "points": {
+            "const": 0
+          }
+        }
+      }
+    },
+    "patchSignals": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cmake",
+        "api"
+      ],
+      "properties": {
+        "cmake": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "api": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "buildExecution": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "configured"
+          ],
+          "properties": {
+            "configured": {
+              "const": false
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "configured",
+            "command",
+            "exit_code",
+            "timed_out",
+            "duration_seconds"
+          ],
+          "properties": {
+            "configured": {
+              "const": true
+            },
+            "command": {
+              "type": "string",
+              "minLength": 1
+            },
+            "exit_code": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "timed_out": {
+              "type": "boolean"
+            },
+            "duration_seconds": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0
+            }
+          }
+        }
+      ]
+    },
+    "testExecution": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "configured",
+            "skipped",
+            "skip_reason"
+          ],
+          "properties": {
+            "configured": {
+              "const": false
+            },
+            "skipped": {
+              "const": false
+            },
+            "skip_reason": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "configured",
+            "command",
+            "exit_code",
+            "timed_out",
+            "duration_seconds",
+            "skipped",
+            "skip_reason"
+          ],
+          "properties": {
+            "configured": {
+              "const": true
+            },
+            "command": {
+              "type": "string",
+              "minLength": 1
+            },
+            "exit_code": {
+              "type": "null"
+            },
+            "timed_out": {
+              "const": false
+            },
+            "duration_seconds": {
+              "type": "null"
+            },
+            "skipped": {
+              "const": true
+            },
+            "skip_reason": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "configured",
+            "command",
+            "exit_code",
+            "timed_out",
+            "duration_seconds",
+            "skipped",
+            "skip_reason"
+          ],
+          "properties": {
+            "configured": {
+              "const": true
+            },
+            "command": {
+              "type": "string",
+              "minLength": 1
+            },
+            "exit_code": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "timed_out": {
+              "type": "boolean"
+            },
+            "duration_seconds": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0
+            },
+            "skipped": {
+              "const": false
+            },
+            "skip_reason": {
+              "type": "null"
+            }
+          }
+        }
+      ]
+    },
+    "execution": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "run"
+          ],
+          "properties": {
+            "run": {
+              "const": false
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "run"
+          ],
+          "properties": {
+            "run": {
+              "const": true
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "run",
+            "executor",
+            "build",
+            "test"
+          ],
+          "properties": {
+            "run": {
+              "const": true
+            },
+            "executor": {
+              "type": "string",
+              "enum": [
+                "local",
+                "docker"
+              ]
+            },
+            "build": {
+              "$ref": "#/$defs/buildExecution"
+            },
+            "test": {
+              "$ref": "#/$defs/testExecution"
+            }
+          }
+        }
+      ]
+    },
+    "configSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "location",
+        "commit_sha"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "default",
+            "checkout",
+            "file",
+            "git-ref"
+          ]
+        },
+        "location": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "commit_sha": {
+          "$ref": "#/$defs/nullableGitSha"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "checkout",
+                  "file"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "location": {
+                "type": "string",
+                "minLength": 1
+              },
+              "commit_sha": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "git-ref"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "properties": {
+              "location": {
+                "type": "string",
+                "minLength": 1
+              },
+              "commit_sha": {
+                "$ref": "#/$defs/gitSha"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "default"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "oneOf": [
+              {
+                "properties": {
+                  "location": {
+                    "type": "null"
+                  },
+                  "commit_sha": {
+                    "type": "null"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "location": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "commit_sha": {
+                    "$ref": "#/$defs/gitSha"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "diff_mode": {
+          "type": "string",
+          "enum": [
+            "working-tree",
+            "merge-base"
+          ]
+        },
+        "base_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "base_sha": {
+          "$ref": "#/$defs/gitSha"
+        },
+        "head_ref": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "head_sha": {
+          "$ref": "#/$defs/nullableGitSha"
+        },
+        "merge_base_sha": {
+          "$ref": "#/$defs/nullableGitSha"
+        },
+        "config_source": {
+          "$ref": "#/$defs/configSource"
+        }
+      },
+      "dependentRequired": {
+        "diff_mode": [
+          "base_ref",
+          "base_sha",
+          "head_ref",
+          "head_sha",
+          "merge_base_sha"
+        ],
+        "base_ref": [
+          "diff_mode",
+          "base_sha",
+          "head_ref",
+          "head_sha",
+          "merge_base_sha"
+        ],
+        "base_sha": [
+          "diff_mode",
+          "base_ref",
+          "head_ref",
+          "head_sha",
+          "merge_base_sha"
+        ],
+        "head_ref": [
+          "diff_mode",
+          "base_ref",
+          "base_sha",
+          "head_sha",
+          "merge_base_sha"
+        ],
+        "head_sha": [
+          "diff_mode",
+          "base_ref",
+          "base_sha",
+          "head_ref",
+          "merge_base_sha"
+        ],
+        "merge_base_sha": [
+          "diff_mode",
+          "base_ref",
+          "base_sha",
+          "head_ref",
+          "head_sha"
+        ]
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "diff_mode": {
+                "const": "working-tree"
+              }
+            },
+            "required": [
+              "diff_mode"
+            ]
+          },
+          "then": {
+            "properties": {
+              "head_ref": {
+                "type": "null"
+              },
+              "merge_base_sha": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "diff_mode": {
+                "const": "merge-base"
+              }
+            },
+            "required": [
+              "diff_mode"
+            ]
+          },
+          "then": {
+            "properties": {
+              "head_ref": {
+                "type": "string",
+                "minLength": 1
+              },
+              "head_sha": {
+                "$ref": "#/$defs/gitSha"
+              },
+              "merge_base_sha": {
+                "$ref": "#/$defs/gitSha"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "citedClaim": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text",
+        "evidence_ids"
+      ],
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidence_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidenceId"
+          }
+        }
+      }
+    },
+    "explanation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "advisory",
+            "provider",
+            "model",
+            "executive_summary",
+            "reviewer_focus_areas",
+            "potential_regression_hypotheses",
+            "suggested_tests",
+            "referenced_evidence_ids"
+          ],
+          "properties": {
+            "status": {
+              "const": "ok"
+            },
+            "advisory": {
+              "const": true
+            },
+            "provider": {
+              "type": "string",
+              "minLength": 1
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "executive_summary": {
+              "type": "string",
+              "minLength": 1
+            },
+            "reviewer_focus_areas": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/citedClaim"
+              }
+            },
+            "potential_regression_hypotheses": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/citedClaim"
+              }
+            },
+            "suggested_tests": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/citedClaim"
+              }
+            },
+            "referenced_evidence_ids": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/evidenceId"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "advisory",
+            "error_type",
+            "error"
+          ],
+          "properties": {
+            "status": {
+              "const": "unavailable"
+            },
+            "advisory": {
+              "const": true
+            },
+            "error_type": {
+              "type": "string",
+              "enum": [
+                "configuration",
+                "timeout",
+                "provider",
+                "response",
+                "unexpected",
+                "error"
+              ]
+            },
+            "error": {
+              "type": "string",
+              "minLength": 1
+            },
+            "provider": {
+              "type": "string",
+              "minLength": 1
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    }
+  }
+}

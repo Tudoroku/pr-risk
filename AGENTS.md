@@ -52,7 +52,7 @@ Keep code simple and modular:
 - `markdown_report.py`: Markdown report rendering only
 - `llm_provider.py`: optional LLM provider protocol, config validation, and HTTP adapter (`pr-risk[llm]`) only
 - `llm_summary.py`: minimized structured-evidence prompt contract, sanitization, output validation, and advisory summary generation only
-- `docs/`: [GitHub Actions](docs/github-actions.md) and [GitLab CI](docs/gitlab-ci.md) usage guides
+- `docs/`: [GitHub Actions](docs/github-actions.md) and [GitLab CI](docs/gitlab-ci.md) usage guides, plus formal JSON report schema (`docs/schemas/report-v1.schema.json`, `schema_version` `"1.0"`)
 - `tests/`: pytest tests
 
 Important boundary:
