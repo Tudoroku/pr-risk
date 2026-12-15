@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from pr_risk.api_change import ApiSignalDetail
 from pr_risk.cmake_analysis import CMakeSignalDetail
 from pr_risk.diff_stats import DiffStats
+from pr_risk.git_diff import FileChange
 
 
 TEST_FILE_SUFFIXES = (
@@ -145,6 +146,7 @@ def calculate_risk(
     policy: RiskPolicy = RiskPolicy(),
     cmake_signal_details: list[CMakeSignalDetail] | None = None,
     api_signal_details: list[ApiSignalDetail] | None = None,
+    file_changes: list[FileChange] | None = None,
 ) -> RiskResult:
     reasons: list[str] = []
     evidence = _EvidenceBuilder()
@@ -168,12 +170,20 @@ def calculate_risk(
         )
 
     if all(_is_documentation_file(path) for path in changed_files):
+        execution_score, execution_reasons = _execution_score(
+            execution_result, policy.weights, evidence
+        )
+        raw_score = score + execution_score
+        reasons.append("Only documentation files changed")
+        reasons.extend(execution_reasons)
+
+        score = min(raw_score, MAX_RISK_SCORE)
         return RiskResult(
-            score=0,
-            level="LOW",
-            reasons=["Only documentation files changed"],
-            evidence=[],
-            uncapped_score=0,
+            score=score,
+            level=_risk_level(score, policy.thresholds),
+            reasons=reasons,
+            evidence=evidence.items,
+            uncapped_score=raw_score,
         )
 
     cmake_files = [path for path in changed_files if _is_cmake_file(path)]
@@ -204,17 +214,26 @@ def calculate_risk(
             confidence="deterministic",
         )
 
-    source_files = [path for path in changed_files if _is_source_file(path)]
-    if source_files:
-        source_score = min(len(source_files) * policy.weights.source_file, policy.limits.max_source_score)
+    source_entries = _source_file_entries(changed_files, file_changes)
+    if source_entries:
+        source_score = min(
+            len(source_entries) * policy.weights.source_file,
+            policy.limits.max_source_score,
+        )
         score += source_score
         reasons.append("Source implementation files changed")
+        source_file, source_old_file = source_entries[0] if len(source_entries) == 1 else (None, None)
+        source_labels = [
+            f"{old} -> {new}" if old and new and old != new else (new or old or "")
+            for new, old in source_entries
+        ]
         evidence.add(
             prefix="SRC",
             rule="source_files_changed",
             category="source",
-            file=_single_file_or_none(source_files),
-            observation=_format_files_observation("Source implementation files changed", source_files),
+            file=source_file,
+            old_file=source_old_file,
+            observation=_format_files_observation("Source implementation files changed", source_labels),
             points=source_score,
             confidence="deterministic",
         )
@@ -239,7 +258,7 @@ def calculate_risk(
                 confidence="deterministic",
             )
 
-    if not any(_is_test_file(path) for path in changed_files):
+    if not _has_qualifying_test_change(changed_files, file_changes):
         score += policy.weights.missing_tests
         reasons.append("No test files changed")
         evidence.add(
@@ -493,7 +512,46 @@ def _is_test_file(path: str) -> bool:
     )
 
 
+def _source_file_entries(
+    changed_files: list[str],
+    file_changes: list[FileChange] | None,
+) -> list[tuple[str | None, str | None]]:
+    if file_changes is None:
+        return [(path, None) for path in changed_files if _is_source_file(path)]
+
+    entries: list[tuple[str | None, str | None]] = []
+    for change in file_changes:
+        if change.status == "R":
+            old_is_source = change.old_path is not None and _is_source_file(change.old_path)
+            if _is_source_file(change.path) or old_is_source:
+                new_path = change.path or None
+                old_path = (
+                    change.old_path
+                    if change.old_path and change.old_path != new_path
+                    else None
+                )
+                entries.append((new_path, old_path))
+        elif _is_source_file(change.path):
+            entries.append((change.path, None))
+    return entries
+
+
+def _has_qualifying_test_change(
+    changed_files: list[str],
+    file_changes: list[FileChange] | None,
+) -> bool:
+    if file_changes is None:
+        return any(_is_test_file(path) for path in changed_files)
+
+    return any(
+        change.status != "D" and _is_test_file(change.path)
+        for change in file_changes
+    )
+
+
 def _is_documentation_file(path: str) -> bool:
+    if _is_cmake_file(path) or _is_header_file(path) or _is_source_file(path):
+        return False
     normalized = path.replace("\\", "/").lower().lstrip("./")
     filename = normalized.rsplit("/", maxsplit=1)[-1]
     return (

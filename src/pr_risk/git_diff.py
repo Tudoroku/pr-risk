@@ -19,6 +19,13 @@ class DiffMetadata:
     merge_base_sha: str | None = None
 
 
+@dataclass(frozen=True)
+class FileChange:
+    status: str
+    path: str
+    old_path: str | None = None
+
+
 def _run_git(repo: str, args: list[str]) -> str:
     try:
         result = subprocess.run(
@@ -171,20 +178,18 @@ def verify_checkout_matches_commit(repo: str, expected_sha: str) -> None:
         )
 
 
-def _parse_name_status_z(output: str) -> list[str]:
+def _parse_file_changes_z(output: str) -> list[FileChange]:
     if not output:
         return []
     if "\0" not in output:
-        return [line.strip() for line in output.splitlines() if line.strip()]
+        return [
+            FileChange(status="M", path=line.strip())
+            for line in output.splitlines()
+            if line.strip()
+        ]
 
     tokens = output.split("\0")
-    changed: list[str] = []
-    seen: set[str] = set()
-
-    def _add(path: str) -> None:
-        if path and path not in seen:
-            seen.add(path)
-            changed.append(path)
+    changes: list[FileChange] = []
 
     index = 0
     while index < len(tokens):
@@ -195,23 +200,72 @@ def _parse_name_status_z(output: str) -> list[str]:
 
         if status.startswith("R"):
             # Rename record: R<score>\0<old_path>\0<new_path>\0
-            # Retain both source and destination paths so renames cannot conceal risk.
             if index + 2 < len(tokens):
-                _add(tokens[index + 1])
-                _add(tokens[index + 2])
+                old_path = tokens[index + 1]
+                new_path = tokens[index + 2]
+                if new_path or old_path:
+                    changes.append(
+                        FileChange(status="R", path=new_path, old_path=old_path or None)
+                    )
             index += 3
         elif status.startswith("C"):
             # Copy record: C<score>\0<old_path>\0<new_path>\0
             if index + 2 < len(tokens):
-                _add(tokens[index + 2])
+                old_path = tokens[index + 1]
+                new_path = tokens[index + 2]
+                if new_path:
+                    changes.append(
+                        FileChange(status="C", path=new_path, old_path=old_path or None)
+                    )
             index += 3
         else:
             # Standard record: <status>\0<path>\0
             if index + 1 < len(tokens):
-                _add(tokens[index + 1])
+                path = tokens[index + 1]
+                if path:
+                    changes.append(FileChange(status=status[0], path=path))
             index += 2
 
+    return changes
+
+
+def changed_files_from_changes(changes: list[FileChange]) -> list[str]:
+    changed: list[str] = []
+    seen: set[str] = set()
+
+    def _add(path: str | None) -> None:
+        if path and path not in seen:
+            seen.add(path)
+            changed.append(path)
+
+    for change in changes:
+        if change.status == "R":
+            # Retain both source and destination paths so renames cannot conceal risk.
+            _add(change.old_path)
+            _add(change.path)
+        else:
+            _add(change.path)
+
     return changed
+
+
+def _parse_name_status_z(output: str) -> list[str]:
+    return changed_files_from_changes(_parse_file_changes_z(output))
+
+
+def get_file_changes(
+    repo: str,
+    base: str,
+    *,
+    head: str | None = None,
+    diff_mode: str = "working-tree",
+    metadata: DiffMetadata | None = None,
+) -> list[FileChange]:
+    revisions = _diff_revision_args(
+        repo, base, head=head, diff_mode=diff_mode, metadata=metadata
+    )
+    output = _run_git(repo, ["diff", "--name-status", "-z", *revisions, "--"])
+    return _parse_file_changes_z(output)
 
 
 def get_changed_files(
@@ -222,11 +276,9 @@ def get_changed_files(
     diff_mode: str = "working-tree",
     metadata: DiffMetadata | None = None,
 ) -> list[str]:
-    revisions = _diff_revision_args(
-        repo, base, head=head, diff_mode=diff_mode, metadata=metadata
+    return changed_files_from_changes(
+        get_file_changes(repo, base, head=head, diff_mode=diff_mode, metadata=metadata)
     )
-    output = _run_git(repo, ["diff", "--name-status", "-z", *revisions, "--"])
-    return _parse_name_status_z(output)
 
 
 def get_diff_numstat(

@@ -32,9 +32,9 @@ def test_analyze_calls_diff_risk_and_report(monkeypatch):
         total_churn=12,
     )
 
-    def fake_get_changed_files(repo, base):
+    def fake_get_file_changes(repo, base):
         calls.append(("changed_files", repo, base))
-        return ["src/widget.cpp"]
+        return [git_diff.FileChange("M", "src/widget.cpp")]
 
     def fake_get_diff_numstat(repo, base):
         calls.append(("numstat", repo, base))
@@ -79,6 +79,7 @@ def test_analyze_calls_diff_risk_and_report(monkeypatch):
         policy,
         cmake_signal_details=None,
         api_signal_details=None,
+        file_changes=None,
     ):
         calls.append(("risk", changed_files, diff_stats, cmake_signals, api_signals, execution_result, policy))
         return risk_result
@@ -86,7 +87,7 @@ def test_analyze_calls_diff_risk_and_report(monkeypatch):
     def fake_print_report(changed_files, risk, diff_stats, cmake_signals, api_signals):
         calls.append(("report", changed_files, risk, diff_stats, cmake_signals, api_signals))
 
-    monkeypatch.setattr(cli.git_diff, "get_changed_files", fake_get_changed_files)
+    monkeypatch.setattr(cli.git_diff, "get_file_changes", fake_get_file_changes)
     monkeypatch.setattr(cli.git_diff, "get_diff_numstat", fake_get_diff_numstat)
     monkeypatch.setattr(cli.git_diff, "get_diff_patch", fake_get_diff_patch)
     monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", lambda **kwargs: None)
@@ -136,7 +137,11 @@ def test_analyze_format_text_calls_report(monkeypatch):
         total_churn=12,
     )
 
-    monkeypatch.setattr(cli.git_diff, "get_changed_files", lambda repo, base: ["src/widget.cpp"])
+    monkeypatch.setattr(
+        cli.git_diff,
+        "get_file_changes",
+        lambda repo, base: [git_diff.FileChange("M", "src/widget.cpp")],
+    )
     monkeypatch.setattr(cli.git_diff, "get_diff_numstat", lambda repo, base: "10\t2\tsrc/widget.cpp\n")
     monkeypatch.setattr(cli.git_diff, "get_diff_patch", lambda repo, base: "")
     monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", lambda **kwargs: None)
@@ -146,7 +151,7 @@ def test_analyze_format_text_calls_report(monkeypatch):
     monkeypatch.setattr(
         cli.risk,
         "calculate_risk",
-        lambda changed_files, diff_stats, cmake_signals, api_signals, *, execution_result, policy: risk_result,
+        lambda changed_files, diff_stats, cmake_signals, api_signals, *, execution_result, policy, **kwargs: risk_result,
     )
     monkeypatch.setattr(
         cli.report,
@@ -188,8 +193,11 @@ def test_analyze_format_json_prints_valid_json(monkeypatch, capsys):
 
     monkeypatch.setattr(
         cli.git_diff,
-        "get_changed_files",
-        lambda repo, base, *, metadata=None: (seen_metadata.append(metadata), ["src/foo.cpp"])[1],
+        "get_file_changes",
+        lambda repo, base, *, metadata=None: (
+            seen_metadata.append(metadata),
+            [git_diff.FileChange("M", "src/foo.cpp")],
+        )[1],
     )
     monkeypatch.setattr(
         cli.git_diff,
@@ -290,7 +298,11 @@ def test_analyze_format_markdown_prints_markdown_report(monkeypatch, capsys):
     )
     calls = []
 
-    monkeypatch.setattr(cli.git_diff, "get_changed_files", lambda repo, base: ["src/foo.cpp"])
+    monkeypatch.setattr(
+        cli.git_diff,
+        "get_file_changes",
+        lambda repo, base: [git_diff.FileChange("M", "src/foo.cpp")],
+    )
     monkeypatch.setattr(cli.git_diff, "get_diff_numstat", lambda repo, base: "120\t30\tsrc/foo.cpp\n")
     monkeypatch.setattr(cli.git_diff, "get_diff_patch", lambda repo, base: "patch text")
     monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", lambda **kwargs: None)
@@ -383,7 +395,11 @@ def test_analyze_run_checks_format_markdown_uses_execution_result(monkeypatch, c
     )
     calls = []
 
-    monkeypatch.setattr(cli.git_diff, "get_changed_files", lambda repo, base: ["src/foo.cpp"])
+    monkeypatch.setattr(
+        cli.git_diff,
+        "get_file_changes",
+        lambda repo, base: [git_diff.FileChange("M", "src/foo.cpp")],
+    )
     monkeypatch.setattr(cli.git_diff, "get_diff_numstat", lambda repo, base: "120\t30\tsrc/foo.cpp\n")
     monkeypatch.setattr(cli.git_diff, "get_diff_patch", lambda repo, base: "patch text")
     monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", lambda **kwargs: None)
@@ -503,12 +519,12 @@ def test_analyze_rejects_invalid_format(capsys):
 def test_analyze_uses_default_repo_and_base(monkeypatch):
     seen = {}
 
-    def fake_get_changed_files(repo, base):
+    def fake_get_file_changes(repo, base):
         seen["repo"] = repo
         seen["base"] = base
         return []
 
-    monkeypatch.setattr(cli.git_diff, "get_changed_files", fake_get_changed_files)
+    monkeypatch.setattr(cli.git_diff, "get_file_changes", fake_get_file_changes)
     monkeypatch.setattr(cli.git_diff, "get_diff_numstat", lambda repo, base: "")
     monkeypatch.setattr(cli.git_diff, "get_diff_patch", lambda repo, base: "")
     monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", lambda **kwargs: None)
@@ -1228,16 +1244,21 @@ def test_analyze_ci_uses_config_fail_on(monkeypatch):
     _stub_analyze_pipeline(monkeypatch, RiskResult(90, "HIGH", ["reason"]))
     calls = []
 
-    def fake_parse_execution_config(config_data):
-        calls.append(("_parse_execution_config", config_data))
-        return cli.config.ExecutionConfig(None, None, 300, ci_fail_on="high")
+    def fake_parse_ci_fail_on(config_data):
+        calls.append(("_parse_ci_fail_on", config_data))
+        return "high"
 
-    monkeypatch.setattr(cli.config, "_parse_execution_config", fake_parse_execution_config)
+    monkeypatch.setattr(cli.config, "_parse_ci_fail_on", fake_parse_ci_fail_on)
+    monkeypatch.setattr(
+        cli.config,
+        "_parse_execution_config",
+        lambda config_data: pytest.fail("execution config should not be parsed without --run-checks"),
+    )
 
     exit_code = cli.app(["analyze", "--repo", ".", "--base", "main", "--ci"])
 
     assert exit_code == 1
-    assert calls == [("_parse_execution_config", {})]
+    assert calls == [("_parse_ci_fail_on", {})]
 
 
 def test_analyze_ci_fail_on_overrides_config_without_loading_execution_settings(monkeypatch):
@@ -1311,7 +1332,7 @@ def test_analyze_without_ci_ignores_configured_fail_on(monkeypatch):
 @pytest.mark.parametrize("output_format", ["text", "json", "markdown"])
 def test_analyze_ci_preserves_output_formats(monkeypatch, capsys, output_format):
     _stub_analyze_pipeline(monkeypatch, RiskResult(25, "LOW", ["reason"]))
-    monkeypatch.setattr(cli.config, "_parse_execution_config", lambda config_data: cli.config.ExecutionConfig(None, None, 300))
+    monkeypatch.setattr(cli.config, "_parse_ci_fail_on", lambda config_data: "never")
 
     exit_code = cli.app(["analyze", "--repo", ".", "--base", "main", "--ci", "--format", output_format])
 
@@ -1387,7 +1408,7 @@ def test_analyze_ci_gate_uses_policy_level_and_existing_precedence(
     assert payload["execution"] == {"run": False}
 
 
-@pytest.mark.parametrize("flags", [[], ["--ci", "--fail-on", "high"], ["--executor", "docker"]])
+@pytest.mark.parametrize("flags", [[], ["--ci"], ["--ci", "--fail-on", "high"], ["--executor", "docker"]])
 def test_analyze_ignores_inactive_docker_configuration(monkeypatch, tmp_path, capsys, flags):
     _stub_analyze_pipeline_inputs(monkeypatch)
     (tmp_path / ".pr-risk.toml").write_text(
@@ -1541,7 +1562,7 @@ def _stub_analyze_pipeline(monkeypatch, risk_result):
     monkeypatch.setattr(
         cli.risk,
         "calculate_risk",
-        lambda changed_files, diff_stats, cmake_signals, api_signals, *, execution_result, policy: risk_result,
+        lambda changed_files, diff_stats, cmake_signals, api_signals, *, execution_result, policy, **kwargs: risk_result,
     )
     monkeypatch.setattr(
         cli.report,
@@ -1557,7 +1578,11 @@ def _stub_analyze_pipeline_inputs(monkeypatch):
         lines_deleted=2,
         total_churn=12,
     )
-    monkeypatch.setattr(cli.git_diff, "get_changed_files", lambda repo, base: ["src/widget.cpp"])
+    monkeypatch.setattr(
+        cli.git_diff,
+        "get_file_changes",
+        lambda repo, base: [git_diff.FileChange("M", "src/widget.cpp")],
+    )
     monkeypatch.setattr(cli.git_diff, "get_diff_numstat", lambda repo, base: "10\t2\tsrc/widget.cpp\n")
     monkeypatch.setattr(cli.git_diff, "get_diff_patch", lambda repo, base: "patch text")
     monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", lambda **kwargs: None)
@@ -2425,7 +2450,11 @@ def test_analyze_json_guarantees_rfc8259_utf8_and_preserves_legitimate_unusual_p
     )
 
     monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", lambda **kwargs: metadata)
-    monkeypatch.setattr(cli.git_diff, "get_changed_files", lambda repo, base, *, metadata=None: all_files)
+    monkeypatch.setattr(
+        cli.git_diff,
+        "get_file_changes",
+        lambda repo, base, *, metadata=None: [git_diff.FileChange("M", path) for path in all_files],
+    )
     monkeypatch.setattr(cli.git_diff, "get_diff_numstat", lambda repo, base, *, metadata=None: "")
     monkeypatch.setattr(cli.git_diff, "get_diff_patch", lambda repo, base, *, metadata=None: "")
     monkeypatch.setattr(cli.diff_stats, "parse_numstat", lambda _text: stats)
@@ -2476,7 +2505,11 @@ def test_analyze_hostile_files_and_malformed_provider_metadata_preserve_determin
     real_risk = cli.risk.calculate_risk(hostile_files, stats, [], [])
 
     monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", lambda **kwargs: metadata)
-    monkeypatch.setattr(cli.git_diff, "get_changed_files", lambda repo, base, *, metadata=None: hostile_files)
+    monkeypatch.setattr(
+        cli.git_diff,
+        "get_file_changes",
+        lambda repo, base, *, metadata=None: [git_diff.FileChange("M", path) for path in hostile_files],
+    )
     monkeypatch.setattr(cli.git_diff, "get_diff_numstat", lambda repo, base, *, metadata=None: "")
     monkeypatch.setattr(cli.git_diff, "get_diff_patch", lambda repo, base, *, metadata=None: "")
     monkeypatch.setattr(cli.diff_stats, "parse_numstat", lambda _text: stats)
@@ -2552,8 +2585,8 @@ def test_analyze_markdown_handles_narrow_non_utf8_stdout_without_crashing(monkey
     monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", lambda **kwargs: None)
     monkeypatch.setattr(
         cli.git_diff,
-        "get_changed_files",
-        lambda repo, base, *, metadata=None: ["src/über_日本語.cpp"],
+        "get_file_changes",
+        lambda repo, base, *, metadata=None: [git_diff.FileChange("M", "src/über_日本語.cpp")],
     )
     monkeypatch.setattr(cli.git_diff, "get_diff_numstat", lambda repo, base, *, metadata=None: "")
     monkeypatch.setattr(cli.git_diff, "get_diff_patch", lambda repo, base, *, metadata=None: "")
@@ -2573,3 +2606,464 @@ def test_analyze_markdown_handles_narrow_non_utf8_stdout_without_crashing(monkey
     decoded = raw_buffer.getvalue().decode("cp1252")
     assert "## PR Risk Report" in decoded
     assert r"- src/über\_???.cpp" in decoded
+
+
+def test_analyze_end_to_end_rename_cpp_and_delete_test_and_deleted_cmake_header(tmp_path, capsys):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for cmd in (
+        ["init", "-b", "main"],
+        ["config", "user.email", "test@example.com"],
+        ["config", "user.name", "Test User"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True, capture_output=True)
+
+    (repo / "src").mkdir()
+    (repo / "tests").mkdir()
+    (repo / "include").mkdir()
+    (repo / "src" / "old.cpp").write_text("int a() { return 1; }\nint b() { return 2; }\n", encoding="utf-8")
+    (repo / "tests" / "test_old.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
+    (repo / "CMakeLists.txt").write_text("add_library(core src/old.cpp)\n", encoding="utf-8")
+    (repo / "include" / "api.hpp").write_text("class Api;\nvoid run();\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "initial"], check=True, capture_output=True)
+
+    # Branch 1: pure .cpp rename should count 1 source file (+5), not 2 (+10)
+    subprocess.run(["git", "-C", str(repo), "checkout", "-b", "rename-only"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "mv", "src/old.cpp", "src/new.cpp"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "rename cpp"], check=True, capture_output=True)
+
+    assert cli.app(["analyze", "--repo", str(repo), "--base", "main", "--diff-mode", "merge-base", "--format", "json"]) == 0
+    rename_payload = json.loads(capsys.readouterr().out)
+    assert rename_payload["diff_stats"]["files_changed"] == 1
+    assert rename_payload["changed_files"] == ["src/old.cpp", "src/new.cpp"]
+    src_items = [e for e in rename_payload["evidence"] if e["rule"] == "source_files_changed"]
+    assert len(src_items) == 1
+    assert src_items[0]["points"] == 5
+    assert src_items[0]["file"] == "src/new.cpp"
+    assert src_items[0]["old_file"] == "src/old.cpp"
+    assert rename_payload["uncapped_score"] == sum(e["points"] for e in rename_payload["evidence"])
+
+    # Branch 2: edit src/old.cpp + delete tests/test_old.cpp must NOT waive missing_tests
+    subprocess.run(["git", "-C", str(repo), "checkout", "main"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "checkout", "-b", "delete-test"], check=True, capture_output=True)
+    (repo / "src" / "old.cpp").write_text("int a() { return 9; }\nint b() { return 2; }\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "rm", "tests/test_old.cpp"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "delete test"], check=True, capture_output=True)
+
+    assert cli.app(["analyze", "--repo", str(repo), "--base", "main", "--diff-mode", "merge-base", "--format", "json"]) == 0
+    del_test_payload = json.loads(capsys.readouterr().out)
+    assert "No test files changed" in del_test_payload["reasons"]
+    assert any(e["rule"] == "missing_tests" and e["points"] == 25 for e in del_test_payload["evidence"])
+    assert del_test_payload["uncapped_score"] == sum(e["points"] for e in del_test_payload["evidence"])
+
+    # Branch 3: deleted CMakeLists.txt and include/api.hpp emit removed-line patch signals
+    subprocess.run(["git", "-C", str(repo), "checkout", "main"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "checkout", "-b", "delete-cmake-header"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "rm", "CMakeLists.txt", "include/api.hpp"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "delete cmake and header"], check=True, capture_output=True)
+
+    assert cli.app(["analyze", "--repo", str(repo), "--base", "main", "--diff-mode", "merge-base", "--format", "json"]) == 0
+    del_ch_payload = json.loads(capsys.readouterr().out)
+    assert del_ch_payload["patch_signals"]["cmake"] == ["Library target changed"]
+    assert del_ch_payload["patch_signals"]["api"] == ["API-like header change detected in include/api.hpp"]
+    assert del_ch_payload["uncapped_score"] == sum(e["points"] for e in del_ch_payload["evidence"])
+
+
+def test_analyze_end_to_end_docs_cmake_and_docs_execution_failure_and_copy_record(
+    monkeypatch, tmp_path, capsys
+):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for cmd in (
+        ["init", "-b", "main"],
+        ["config", "user.email", "test@example.com"],
+        ["config", "user.name", "Test User"],
+        ["config", "diff.renames", "copies"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True, capture_output=True)
+
+    (repo / "docs").mkdir()
+    (repo / "include").mkdir()
+    (repo / "README.md").write_text("# base\n", encoding="utf-8")
+    (repo / ".pr-risk.toml").write_text('[commands]\nbuild = "fake-build"\n', encoding="utf-8")
+    lines = "\n".join(f"int fn_{i}(int x);" for i in range(20)) + "\n"
+    (repo / "include" / "api.hpp").write_text(lines, encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "initial"], check=True, capture_output=True)
+
+    # 1. Docs-only + failed build applies execution penalty & emits EXEC-001
+    subprocess.run(["git", "-C", str(repo), "checkout", "-b", "docs-fail"], check=True, capture_output=True)
+    (repo / "README.md").write_text("# updated\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "docs update"], check=True, capture_output=True)
+
+    monkeypatch.setattr(
+        cli.runner,
+        "run_command",
+        lambda name, command, cwd, timeout_seconds: cli.runner.CommandResult(
+            name, command, 1, "secret", "secret", False, 0.1
+        ),
+    )
+    assert (
+        cli.app(
+            [
+                "analyze",
+                "--repo",
+                str(repo),
+                "--base",
+                "main",
+                "--diff-mode",
+                "merge-base",
+                "--run-checks",
+                "--format",
+                "json",
+            ]
+        )
+        == 0
+    )
+    docs_fail_payload = json.loads(capsys.readouterr().out)
+    assert docs_fail_payload["score"] == 30
+    assert docs_fail_payload["uncapped_score"] == 30
+    assert docs_fail_payload["level"] == "LOW"
+    assert docs_fail_payload["recommendation"] == "do_not_merge_until_build_passes"
+    assert docs_fail_payload["reasons"] == ["Only documentation files changed", "Build failed"]
+    assert len(docs_fail_payload["evidence"]) == 1
+    assert docs_fail_payload["evidence"][0]["id"] == "EXEC-001"
+
+    # 2. docs/CMakeLists.txt is NOT suppressed as docs-only
+    subprocess.run(["git", "-C", str(repo), "checkout", "main"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "checkout", "-b", "docs-cmake"], check=True, capture_output=True)
+    (repo / "docs").mkdir(exist_ok=True)
+    (repo / "docs" / "CMakeLists.txt").write_text("add_executable(doc_demo main.cpp)\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "add docs cmake"], check=True, capture_output=True)
+
+    assert cli.app(["analyze", "--repo", str(repo), "--base", "main", "--diff-mode", "merge-base", "--format", "json"]) == 0
+    docs_cmake_payload = json.loads(capsys.readouterr().out)
+    assert "Only documentation files changed" not in docs_cmake_payload["reasons"]
+    assert "Build system files changed" in docs_cmake_payload["reasons"]
+    assert docs_cmake_payload["patch_signals"]["cmake"] == ["Executable target changed"]
+    assert docs_cmake_payload["uncapped_score"] == sum(e["points"] for e in docs_cmake_payload["evidence"])
+
+    # 3. Copy record C* from header to docs/snippet.txt does not emit spurious API signal
+    subprocess.run(["git", "-C", str(repo), "checkout", "main"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "checkout", "-b", "copy-header"], check=True, capture_output=True)
+    (repo / "docs").mkdir(exist_ok=True)
+    (repo / "include" / "api.hpp").write_text(lines + "// comment\n", encoding="utf-8")
+    (repo / "docs" / "snippet.txt").write_text(lines + "int extra_fn(int y);\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "copy header to docs"], check=True, capture_output=True)
+
+    assert cli.app(["analyze", "--repo", str(repo), "--base", "main", "--diff-mode", "merge-base", "--format", "json"]) == 0
+    copy_payload = json.loads(capsys.readouterr().out)
+    assert copy_payload["patch_signals"]["api"] == []
+    assert copy_payload["uncapped_score"] == sum(e["points"] for e in copy_payload["evidence"])
+
+
+def test_analyze_ci_without_run_checks_validates_ci_section_and_supports_config_sources(
+    monkeypatch, tmp_path, capsys
+):
+    _stub_analyze_pipeline(monkeypatch, RiskResult(55, "MEDIUM", ["reason"]))
+
+    # Invalid [ci].fail_on still fails cleanly under --ci without --fail-on
+    (tmp_path / ".pr-risk.toml").write_text(
+        '[execution]\nexecutor = "docker"\n[ci]\nfail_on = "invalid"\n',
+        encoding="utf-8",
+    )
+    exit_code = cli.app(["analyze", "--repo", str(tmp_path), "--base", "main", "--ci"])
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert captured.out == ""
+    assert "ci.fail_on must be one of: never, medium, high" in captured.err
+
+    # --config with valid [ci].fail_on and inactive broken execution config applies CI threshold
+    trusted_cfg = tmp_path / "trusted.toml"
+    trusted_cfg.write_text(
+        '[execution]\nexecutor = "docker"\ntimeout_seconds = "bad"\n[ci]\nfail_on = "medium"\n',
+        encoding="utf-8",
+    )
+    exit_code2 = cli.app(
+        [
+            "analyze",
+            "--repo",
+            str(tmp_path),
+            "--base",
+            "main",
+            "--config",
+            str(trusted_cfg),
+            "--ci",
+            "--format",
+            "json",
+        ]
+    )
+    captured2 = capsys.readouterr()
+    assert exit_code2 == 1
+    assert captured2.err == ""
+    payload = json.loads(captured2.out)
+    assert payload["level"] == "MEDIUM"
+    assert payload["execution"] == {"run": False}
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["init", "--help"],
+        ["config", "--help"],
+        ["config", "validate", "--help"],
+        ["doctor", "--help"],
+    ],
+)
+def test_ergonomics_subcommands_provide_help(argv, capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        cli.app(argv)
+
+    assert exc_info.value.code == 0
+    captured = capsys.readouterr()
+    assert "usage:" in captured.out
+
+
+def test_config_without_subcommand_prints_help_and_exits_1(capsys):
+    exit_code = cli.app(["config"])
+
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert "validate" in captured.out
+
+
+def test_cli_init_and_config_validate_round_trip(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(
+        cli.runner,
+        "run_execution_checks",
+        lambda *args, **kwargs: pytest.fail("init/config validate must never execute checks"),
+    )
+    (tmp_path / "CMakePresets.json").write_text(
+        json.dumps(
+            {
+                "version": 6,
+                "buildPresets": [{"name": "ci-build"}],
+                "testPresets": [{"name": "ci-test"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    exit_code = cli.app(["init", "--repo", str(tmp_path)])
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    assert "Created" in captured.out
+    assert "ci-build" in captured.out
+    assert captured.err == ""
+
+    # Second init without --force fails with exit 1
+    refused = cli.app(["init", "--repo", str(tmp_path)])
+    assert refused == 1
+    refused_captured = capsys.readouterr()
+    assert "already exists" in refused_captured.err
+
+    # --force overwrites cleanly
+    forced = cli.app(["init", "--repo", str(tmp_path), "--force"])
+    assert forced == 0
+    assert "Overwrote" in capsys.readouterr().out
+
+    # Generated file validates cleanly
+    validated = cli.app(["config", "validate", "--repo", str(tmp_path)])
+    assert validated == 0
+    val_out = capsys.readouterr().out
+    assert "Config OK" in val_out
+    assert "Executor: local" in val_out
+    assert "CI fail_on: never" in val_out
+
+
+def test_cli_init_warns_on_malformed_presets_and_still_succeeds(tmp_path, capsys):
+    (tmp_path / "CMakePresets.json").write_text("{broken json", encoding="utf-8")
+
+    exit_code = cli.app(["init", "--repo", str(tmp_path)])
+
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    assert "Created" in captured.out
+    assert "warning:" in captured.err
+    assert "CMakePresets.json" in captured.err
+
+
+def test_cli_config_validate_errors_and_mutually_exclusive_flags(tmp_path, capsys):
+    # Missing .pr-risk.toml -> exit 1
+    missing_exit = cli.app(["config", "validate", "--repo", str(tmp_path)])
+    assert missing_exit == 1
+    assert "Config INVALID" in capsys.readouterr().err
+
+    # Both --config and --config-ref -> exit 2
+    with pytest.raises(SystemExit) as exc_info:
+        cli.app(
+            [
+                "config",
+                "validate",
+                "--repo",
+                str(tmp_path),
+                "--config",
+                str(tmp_path / "a.toml"),
+                "--config-ref",
+                "main",
+            ]
+        )
+    assert exc_info.value.code == 2
+    assert "argument --config-ref: not allowed with argument --config" in capsys.readouterr().err
+
+    # Explicit invalid file -> exit 1 with actionable errors
+    bad_file = tmp_path / "bad.toml"
+    bad_file.write_text(
+        '[execution]\nexecutor = "docker"\n[ci]\nfail_on = "invalid"\n',
+        encoding="utf-8",
+    )
+    bad_exit = cli.app(["config", "validate", "--config", str(bad_file)])
+    assert bad_exit == 1
+    bad_err = capsys.readouterr().err
+    assert "Config INVALID" in bad_err
+    assert "docker.image" in bad_err
+    assert "ci.fail_on" in bad_err
+
+    # Explicit valid file -> exit 0
+    good_file = tmp_path / "good.toml"
+    good_file.write_text(
+        '[execution]\nexecutor = "docker"\n[docker]\nimage = "cpp:latest"\n',
+        encoding="utf-8",
+    )
+    good_exit = cli.app(["config", "validate", "--config", str(good_file)])
+    assert good_exit == 0
+    good_out = capsys.readouterr().out
+    assert "Config OK" in good_out
+    assert "Docker: configured (image=cpp:latest, workdir=/workspace)" in good_out
+
+
+def test_cli_config_validate_from_git_ref(tmp_path, capsys):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for cmd in (
+        ["init", "-b", "main"],
+        ["config", "user.email", "test@example.com"],
+        ["config", "user.name", "Test User"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True, capture_output=True)
+
+    (repo / ".pr-risk.toml").write_text('[ci]\nfail_on = "high"\n', encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "add config"], check=True, capture_output=True)
+
+    # Break working tree copy to prove --config-ref reads from Git ref
+    (repo / ".pr-risk.toml").write_text("[broken toml", encoding="utf-8")
+
+    exit_code = cli.app(["config", "validate", "--repo", str(repo), "--config-ref", "main"])
+    assert exit_code == 0
+    out = capsys.readouterr().out
+    assert "Config OK" in out
+    assert "main:.pr-risk.toml" in out
+    assert "CI fail_on: high" in out
+
+
+def test_cli_doctor_healthy_unhealthy_and_secret_non_leakage(tmp_path, capsys, monkeypatch):
+    import importlib.util
+    import subprocess
+
+    monkeypatch.setattr(
+        cli.runner,
+        "run_execution_checks",
+        lambda *args, **kwargs: pytest.fail("doctor must never execute configured checks"),
+    )
+
+    # Non-git directory -> exit 1
+    non_git = tmp_path / "plain"
+    non_git.mkdir()
+    monkeypatch.setattr(
+        cli.doctor,
+        "check_docker",
+        lambda: cli.doctor.DoctorCheck("docker", "warn", False, "Optional: docker not found"),
+    )
+    bad_exit = cli.app(["doctor", "--repo", str(non_git)])
+    assert bad_exit == 1
+    bad_out = capsys.readouterr().out
+    assert "[ERROR]" in bad_out
+    assert "Not a Git working tree" in bad_out
+
+    # Valid git repo with configured build/test commands + secret LLM keys + missing Docker/httpx -> exit 0
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for cmd in (
+        ["init", "-b", "main"],
+        ["config", "user.email", "test@example.com"],
+        ["config", "user.name", "Test User"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *cmd], check=True, capture_output=True)
+    (repo / ".pr-risk.toml").write_text(
+        '[commands]\nbuild = "exit 99"\ntest = "exit 99"\n',
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "initial"], check=True, capture_output=True)
+
+    secret_val = "sk-cli-doctor-super-secret-token-xyz987654"
+    monkeypatch.setenv("PR_RISK_LLM_API_KEY", secret_val)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-secondary-secret-abc123456")
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+
+    ok_exit = cli.app(["doctor", "--repo", str(repo)])
+    assert ok_exit == 0
+    captured = capsys.readouterr()
+    assert "[OK]" in captured.out
+    assert "[WARN]" in captured.out
+    assert "core environment healthy" in captured.out
+    assert secret_val not in captured.out
+    assert secret_val not in captured.err
+    assert "xyz987654" not in captured.out
+    assert "abc123456" not in captured.out
+    assert captured.out.isascii()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["init", "--unknown-flag"],
+        ["config", "unknown-subcommand"],
+        ["config", "validate", "--unknown-flag"],
+        ["doctor", "--unknown-flag"],
+    ],
+)
+def test_ergonomics_subcommands_reject_invalid_args_with_exit_2(argv):
+    with pytest.raises(SystemExit) as exc_info:
+        cli.app(argv)
+
+    assert exc_info.value.code == 2
+
+
+def test_cli_config_validate_prints_warnings_for_valid_and_invalid_configs(tmp_path, capsys):
+    warn_only = tmp_path / "warn_only.toml"
+    warn_only.write_text(
+        '[commands]\nbuild = "   "\n[execution]\nexecutor = "local"\n[docker]\nworkdir = "/work"\n',
+        encoding="utf-8",
+    )
+    ok_exit = cli.app(["config", "validate", "--config", str(warn_only)])
+    assert ok_exit == 0
+    ok_captured = capsys.readouterr()
+    assert "Config OK" in ok_captured.out
+    assert "Docker: not configured" in ok_captured.out
+    assert "warning:" in ok_captured.out
+    assert ok_captured.err == ""
+
+    invalid_with_warn = tmp_path / "invalid_with_warn.toml"
+    invalid_with_warn.write_text(
+        '[commands]\nbuild = "  "\n[ci]\nfail_on = "invalid"\n',
+        encoding="utf-8",
+    )
+    bad_exit = cli.app(["config", "validate", "--config", str(invalid_with_warn)])
+    assert bad_exit == 1
+    bad_captured = capsys.readouterr()
+    assert "Config INVALID" in bad_captured.err
+    assert "ci.fail_on" in bad_captured.err
+    assert "warning:" in bad_captured.err
