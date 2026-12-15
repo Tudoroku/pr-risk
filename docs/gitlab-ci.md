@@ -19,7 +19,7 @@ pr-risk:
       "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
     - >-
       python -m pip install
-      "git+https://github.com/Tudoroku/pr-risk.git@v0.8.1"
+      "git+https://github.com/Tudoroku/pr-risk.git@v0.9.0"
   script:
     - >-
       pr-risk analyze --repo .
@@ -42,7 +42,7 @@ package installation. The full `python:3.13` image is used here; do not assume
 a slim or custom image has Git. The first command checks that prerequisite.
 For a custom image, install Git and CA certificates when preparing the image.
 
-The package is not published on PyPI yet. Install from the pinned `v0.8.1` Git
+The package is not published on PyPI yet. Install from the pinned `v0.9.0` Git
 tag above for C++/CMake repositories. `python -m pip install -e .` applies only
 when the checked-out repository is `pr-risk` itself, not when analyzing another
 repository.
@@ -72,9 +72,9 @@ risk gate. Local analysis continues to default to `--diff-mode working-tree`
 (`git diff BASE`).
 
 The Markdown report is saved as `pr-risk.md` for download and includes the
-deterministic risk score (and `uncapped_score` when capped, starting in
-`v0.9.0`), recommendation, reasons, structured `Evidence` table (starting in
-`v0.9.0`), changed files, diff stats, and patch signals. GitLab has no
+deterministic risk score (and `uncapped_score` when capped), recommendation,
+reasons, structured `Evidence` table, changed files, diff stats, and patch
+signals. GitLab has no
 equivalent of GitHub's `GITHUB_STEP_SUMMARY` for these reports: use artifacts
 or job logs. To print Markdown directly in the log, remove `> pr-risk.md`; that
 does not create the file for the artifact. Direct redirection preserves the CLI
@@ -97,7 +97,7 @@ pr-risk:
       "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
     - >-
       python -m pip install
-      "git+https://github.com/Tudoroku/pr-risk.git@v0.8.1"
+      "git+https://github.com/Tudoroku/pr-risk.git@v0.9.0"
   script:
     - >-
       pr-risk analyze --repo .
@@ -200,10 +200,9 @@ which must contain CMake and the other build/test tools.
 
 ## Optional advisory AI evidence summaries (`--explain`)
 
-Starting in `v0.9.0`, to append an optional, non-authoritative
-`AI Evidence Summary (Advisory)` section grounded in deterministic `evidence`
-items, install the `[llm]` extra (`httpx`) and provide `PR_RISK_LLM_API_KEY` as
-a masked CI/CD variable:
+To append an optional, non-authoritative `AI Evidence Summary (Advisory)`
+section grounded in deterministic `evidence` items, install the `[llm]` extra
+(`httpx`) and provide `PR_RISK_LLM_API_KEY` as a masked CI/CD variable:
 
 ```yaml
 before_script:

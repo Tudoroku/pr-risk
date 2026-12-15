@@ -8,7 +8,7 @@ The product uses deterministic heuristics for local and CI workflows.
 
 ## Release History and Roadmap
 
-The current release is `v0.8.1`.
+The current release is `v0.9.0`.
 
 - `v0.1.0` = file-path risk classification
 - `v0.2.0` = diff-size/churn-aware analysis + JSON output
@@ -19,11 +19,11 @@ The current release is `v0.8.1`.
 - `v0.7.0` = Markdown reporting, CI mode and fail thresholds, and GitHub Actions and GitLab CI guides
 - `v0.8.0` = configurable team risk weights, thresholds, and source-file score limit
 - `v0.8.1` = trusted policy/config sources (`--config`, `--config-ref`), merge-base comparison mode (`--diff-mode`, `--head`), commit/config metadata, hardened Git/patch parsing, cross-platform CI, and packaging/release hygiene
+- `v0.9.0` = structured deterministic evidence (`EvidenceItem`, `uncapped_score`) and optional, non-authoritative LLM evidence summaries (`--explain`, `pr-risk[llm]`)
 
 Planned:
 
-- `v0.9.0` (next milestone) = Structured Evidence & Optional LLM Evidence Summaries
-- `v0.9.1` = Real-World Evaluation & Calibration (`BENCHMARKS.md`)
+- `v0.9.1` (next milestone) = Real-World Evaluation & Calibration (`BENCHMARKS.md`)
 - `v1.0.0` = Production CLI (versioned JSON schema, `init`/`config validate`/`doctor`, PyPI distribution, verified CI, security docs, demo C++ repo)
 - `v1.1.0` = CMake Dependency Impact Analysis
 - `v1.2.0` = Differential Execution (base vs. head worktrees)
