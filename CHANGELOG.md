@@ -13,8 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Structured deterministic `EvidenceItem` model in `risk.py` (`id`, `kind`, `rule`, `category`, `file`, `old_file`, `old_lines`, `new_lines`, `observation`, `points`, `confidence`, `related_ids`) with stable category-prefixed IDs (`CMAKE-NNN`, `API-NNN`, `SRC-NNN`, `DIR-NNN`, `TEST-NNN`, `DIFF-NNN`, `EXEC-NNN`) and `uncapped_score` accounting (`sum(item.points) == uncapped_score`) across JSON, terminal text, and Markdown reports (#8, PR #32).
 - Isolated optional LLM provider abstraction (`llm_provider.py`) and minimized structured-evidence prompt contract (`llm_summary.py`) behind the optional `pr-risk[llm]` extra (`httpx>=0.27`), enforcing strict `https://` (or loopback `http://`) endpoint validation, `OPENAI_API_KEY` official-endpoint scoping, zero-tool requests, async cancellable deadlines, response byte/char caps, `<untrusted_pr_evidence>` delimiters, and strict evidence-ID citation validation (#9, PR #33).
 - Opt-in `--explain` CLI workflow with `ExplanationResult` graceful fallback (`status: "unavailable"`) across text, Markdown, and JSON reports, Markdown/HTML escaping for advisory output, and strict deterministic invariance so `--explain` never alters `score`, `uncapped_score`, `level`, `recommendation`, `evidence`, or `--ci` exit status (#10, PR #34).
-- Updated `README.md`, `docs/github-actions.md`, `docs/gitlab-ci.md`, and `AGENTS.md` documenting structured evidence fields, `--explain` configuration, privacy boundaries, and non-authoritative guardrails (#11, PR #39).
-- Added a dedicated `Test LLM extra` GitHub Actions CI job verifying `httpx` mock-transport tests and the full suite under `pr-risk[dev,llm]`.
+- Dedicated `Test LLM extra` GitHub Actions CI job verifying `httpx` mock-transport tests and the full suite under `pr-risk[dev,llm]` (#10, PR #34).
+
+### Changed
+- Updated `README.md`, `docs/github-actions.md`, `docs/gitlab-ci.md`, and `AGENTS.md` to document structured evidence fields, `--explain` configuration, privacy boundaries, non-authoritative guardrails, and `v0.9.0` pinned installation tags (#11, PR #39, #35).
 
 ## [0.8.1] - 2026-12-09
 

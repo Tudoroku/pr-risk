@@ -57,10 +57,9 @@ policy weights, thresholds, or CI settings. Local runs continue to default to
 `--diff-mode working-tree` (`git diff BASE`).
 
 `--format markdown` writes the report to stdout, including the deterministic
-risk score (and `uncapped_score` when capped, starting in `v0.9.0`),
-recommendation, reasons, structured `Evidence` table (`ID`, `Kind`, `Rule`,
-`Points`, `Confidence`, `Location`, `Observation`, starting in `v0.9.0`),
-changed files, diff stats, and patch signals. `tee`
+risk score (and `uncapped_score` when capped), recommendation, reasons,
+structured `Evidence` table (`ID`, `Kind`, `Rule`, `Points`, `Confidence`,
+`Location`, `Observation`), changed files, diff stats, and patch signals. `tee`
 both shows it in the job log and appends it to `GITHUB_STEP_SUMMARY`, which
 GitHub renders on the run summary page. Writing a summary requires no API call
 or additional token. Explicit `shell: bash` enables `pipefail`, preserving
@@ -200,7 +199,7 @@ the risk threshold to that final score.
 
 ## Optional advisory AI evidence summaries (`--explain`)
 
-Starting in `v0.9.0`, `pr-risk` can optionally append a non-authoritative
+`pr-risk` can optionally append a non-authoritative
 `AI Evidence Summary (Advisory)` section grounded in the deterministic
 `evidence` items. This feature is off by default and requires installing the
 `[llm]` extra (`httpx`) plus setting an API key secret:
