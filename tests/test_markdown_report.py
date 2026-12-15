@@ -1,3 +1,8 @@
+from html.parser import HTMLParser
+import re
+
+from markdown_it import MarkdownIt
+
 from pr_risk.config import ConfigSource
 from pr_risk.diff_stats import DiffStats
 from pr_risk.git_diff import DiffMetadata
@@ -368,6 +373,361 @@ def test_render_markdown_report_includes_advisory_unavailable_notice():
         r"- **Notice:** Missing LLM API key \(set PR\_RISK\_LLM\_API\_KEY or OPENAI\_API\_KEY\)"
         in output
     )
+
+
+def _gfm_parser() -> MarkdownIt:
+    md = MarkdownIt("gfm-like", {"html": True, "linkify": True})
+    md.linkify.set({"fuzzy_link": False, "fuzzy_ip": False, "fuzzy_email": True})
+    md.linkify.add(
+        "www.",
+        {
+            "validate": r"^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?:/[^\s<]*)?",
+            "normalize": lambda _self, match: setattr(match, "url", "http://" + match.url),
+        },
+    )
+    return md
+
+
+class _DOMInspector(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.tags: list[str] = []
+        self.headings: list[tuple[str, str]] = []
+        self._active_heading: str | None = None
+        self._heading_buf: list[str] = []
+        self.table_row_cell_counts: list[int] = []
+        self._in_tr = False
+        self._current_row_cells = 0
+        self.max_ul_depth = 0
+        self._ul_depth = 0
+        self.ol_count = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.tags.append(tag)
+        if tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+            self._active_heading = tag
+            self._heading_buf = []
+        elif tag == "tr":
+            self._in_tr = True
+            self._current_row_cells = 0
+        elif tag in {"th", "td"} and self._in_tr:
+            self._current_row_cells += 1
+        elif tag == "ul":
+            self._ul_depth += 1
+            self.max_ul_depth = max(self.max_ul_depth, self._ul_depth)
+        elif tag == "ol":
+            self.ol_count += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == self._active_heading:
+            self.headings.append((tag, "".join(self._heading_buf).strip()))
+            self._active_heading = None
+            self._heading_buf = []
+        elif tag == "tr" and self._in_tr:
+            self.table_row_cell_counts.append(self._current_row_cells)
+            self._in_tr = False
+        elif tag == "ul":
+            self._ul_depth = max(0, self._ul_depth - 1)
+
+    def handle_data(self, data: str) -> None:
+        if self._active_heading is not None:
+            self._heading_buf.append(data)
+
+
+_DISALLOWED_CONTROL_OR_BIDI_RE = re.compile(
+    r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]"
+)
+
+
+def _inspect_rendered_markdown(markdown_text: str) -> tuple[str, list[object], _DOMInspector]:
+    md = _gfm_parser()
+    tokens = md.parse(markdown_text)
+    rendered_html = md.renderer.render(tokens, md.options, {})
+    inspector = _DOMInspector()
+    inspector.feed(rendered_html)
+    inspector.close()
+    return rendered_html, tokens, inspector
+
+
+def _collect_token_types(tokens: list[object]) -> list[str]:
+    types: list[str] = []
+    for token in tokens:
+        types.append(token.type)  # type: ignore[attr-defined]
+        children = getattr(token, "children", None)
+        if children:
+            types.extend(_collect_token_types(children))
+    return types
+
+
+def test_gfm_parser_helper_detects_unhardened_markdown_html_and_autolinks():
+    raw = "\n".join(
+        [
+            "- [click](https://evil.com)",
+            "- ![pixel](https://evil.com/p.png)",
+            "- <script>alert(1)</script>",
+            "- https://evil.com/phish",
+            "- www.evil.com",
+            "- mailto:victim@evil.com",
+            "- victim@evil.com",
+            "- ---",
+            "- 1. ordered",
+        ]
+    )
+    _, tokens, dom = _inspect_rendered_markdown(raw)
+    assert dom.tags.count("a") == 5
+    assert dom.tags.count("img") == 1
+    assert "script" in dom.tags
+    assert "hr" in dom.tags
+    assert dom.ol_count == 1
+    assert "html_block" in _collect_token_types(tokens)
+
+
+def test_render_markdown_report_hardens_all_deterministic_and_advisory_fields_via_gfm_parser():
+    hostile_files = [
+        "src/[evil](https://evil.com/click).cpp",
+        "src/![tracker](https://evil.com/px.png).cpp",
+        'include/<script>alert(1)</script><img src=x onerror="alert(1)">.hpp',
+        "src/a`[breakout](https://evil.com)`b.cpp",
+        "src/``double``|pipe\\|escaped.cpp",
+        "src/line1\n## Injected Heading\r\n> fake quote\u2028next.cpp",
+        "---",
+        "- nested bullet",
+        "+ nested plus",
+        "1. nested ordered",
+        "1) nested paren ordered",
+        "src/visit https://evil.com http://evil.com www.evil.com mailto:a@evil.com bob@evil.com.cpp",
+        "src/ping @security-team @org/owners #123 owner/repo#456.cpp",
+        "src/\x1b[31mred\x1b[0m\x9b31mc1\x1b]0;title\x07\x1b]8;;https://evil.com\x1b\\link\x1b]8;;\x1b\\\x9d52;c;abc\x9c\x1bP+q\x1b\\.cpp",
+        "src/trojan\u202eppc.txt\u2066iso\u2069\u200e\u200f\u061c.cpp",
+        "src/smuggled_htt\x00ps://evil.com_<\u200escript>_\x1b\x1b]0;x\x07[31m.cpp",
+        "src/surrogate_\ud800_\udfff.cpp",
+        'src/my "quoted" \'file\' (copy) über_日本語.cpp',
+    ]
+    evidence = [
+        EvidenceItem(
+            id="API-001`[x](https://evil.com)`|col",
+            rule="header_api`breakout`|rule",
+            category="api",
+            file="include/`a|b`\\|c\n## Heading.hpp",
+            old_file="include/``old|file``\x1b[31m\u202e.hpp",
+            old_lines=(10,),
+            new_lines=(20,),
+            observation=(
+                "Header changed ([click](https://evil.com) | <script>x</script> | "
+                "https://evil.com www.evil.com mailto:a@evil.com a@evil.com @org/team #42\r\n## Fake)"
+            ),
+            points=25,
+            confidence="deterministic | `evil`",
+            kind="scoring | <img src=x>",
+            related_ids=("API-002`|breakout`",),
+        ),
+        EvidenceItem(
+            id="API-002",
+            rule="api_patch_signal",
+            category="api",
+            file="include/surrogate_\ud800.hpp",
+            old_file=None,
+            old_lines=(),
+            new_lines=(5,),
+            observation="API signal with \x9b31mC1\x00null\u202ebidi and `backticks`",
+            points=0,
+            confidence="heuristic",
+            kind="observation",
+        ),
+    ]
+    metadata = DiffMetadata(
+        diff_mode="merge-base`[evil](https://evil.com)`",
+        base_ref="origin/main`[evil](https://evil.com)`\n## Fake",
+        base_sha="a" * 40 + "\x1b[31m\u202e",
+        head_ref="feat/``double``<script>alert(1)</script>",
+        head_sha="b" * 40 + "\ud800",
+        merge_base_sha="c" * 40 + "\x9b0m",
+    )
+    config_source = ConfigSource(
+        kind="git-ref`[x](https://evil.com)`",
+        location="origin/main:.pr-risk.toml``<img src=x>``\r\n> quote",
+        commit_sha="d" * 40 + "\x1b]0;title\x07",
+    )
+    execution = ExecutionResult(
+        build=_command_result("build", exit_code=1, duration_seconds=2.5),
+        test=None,
+        executor="docker [evil](https://evil.com) <script>1</script>\x1b[31m",
+        test_skipped=True,
+        test_skip_reason="Build failed [click](https://evil.com) @org/team #99\n## Fake\u202e\ud800",
+    )
+    explanation = ExplanationResult(
+        status="ok",
+        provider="openai`[evil](https://evil.com)`\x1b[31m",
+        model="gpt-4o``<script>x</script>``\u202e",
+        summary=LLMSummary(
+            executive_summary=(
+                "--- \n[click](https://evil.com) ![px](https://evil.com/x.png) "
+                "<svg onload=alert(1)> mailto:x@evil.com bob@evil.com www.evil.com "
+                "@org/team #123 \x1b[31m\x9b31m\u202e\ud800"
+            ),
+            reviewer_focus_areas=(
+                CitedClaim(
+                    text="1. Fake ordered list with htt\x00ps://evil.com and <\u200escript>",
+                    evidence_ids=("API-001`[x](https://evil.com)`",),
+                ),
+            ),
+            potential_regression_hypotheses=(
+                CitedClaim(
+                    text="- Fake nested bullet &amp; `code` | col | > quote",
+                    evidence_ids=("API-001",),
+                ),
+            ),
+            suggested_tests=(
+                CitedClaim(
+                    text="Test `über_日本語.cpp` without @ping or #777",
+                    evidence_ids=("API-001",),
+                ),
+            ),
+            referenced_evidence_ids=("API-001`[x](https://evil.com)`",),
+            provider="openai`[evil](https://evil.com)`\x1b[31m",
+            model="gpt-4o``<script>x</script>``\u202e",
+        ),
+    )
+
+    output = render_markdown_report(
+        risk_result=RiskResult(
+            score=95,
+            uncapped_score=110,
+            level="HIGH <script>x</script>",
+            reasons=[
+                "Reason [evil](https://evil.com) @org/team #123",
+                "---",
+                "1. ordered breakout",
+            ],
+            evidence=evidence,
+        ),
+        changed_files=hostile_files,
+        diff_stats=DiffStats(files_changed=len(hostile_files), lines_added=10, lines_deleted=2, total_churn=12),
+        cmake_signals=["CMake [link](https://evil.com) <script>x</script>\n## Fake"],
+        api_signals=["API www.evil.com mailto:a@evil.com @team #88\x1b[31m\u202e"],
+        execution_result=execution,
+        recommendation="unknown [evil](https://evil.com)",
+        diff_metadata=metadata,
+        config_source=config_source,
+        explanation=explanation,
+    )
+
+    # Valid UTF-8 with zero unpaired surrogates, zero ANSI/C0/C1/BiDi controls
+    output.encode("utf-8")
+    assert _DISALLOWED_CONTROL_OR_BIDI_RE.search(output) is None
+
+    rendered_html, tokens, dom = _inspect_rendered_markdown(output)
+    token_types = _collect_token_types(tokens)
+
+    # Zero raw HTML tokens and zero dangerous/unexpected HTML tags in rendered DOM
+    assert "html_block" not in token_types
+    assert "html_inline" not in token_types
+    allowed_tags = {
+        "h2",
+        "h3",
+        "h4",
+        "p",
+        "strong",
+        "em",
+        "ul",
+        "li",
+        "code",
+        "blockquote",
+        "table",
+        "thead",
+        "tbody",
+        "tr",
+        "th",
+        "td",
+    }
+    assert set(dom.tags).issubset(allowed_tags), f"Unexpected HTML tags: {set(dom.tags) - allowed_tags}"
+    assert "a" not in dom.tags
+    assert "img" not in dom.tags
+    assert "script" not in dom.tags
+    assert "hr" not in dom.tags
+    assert dom.ol_count == 0
+    assert dom.max_ul_depth == 1
+    assert dom.tags.count("blockquote") == 1
+
+    # Exact headings only (no injected headings)
+    assert dom.headings == [
+        ("h2", "PR Risk Report"),
+        ("h3", "Analysis Metadata"),
+        ("h3", "Reasons"),
+        ("h3", "Evidence"),
+        ("h3", "Changed Files"),
+        ("h3", "Diff Stats"),
+        ("h3", "Patch Signals"),
+        ("h3", "Execution Checks"),
+        ("h3", "AI Evidence Summary (Advisory)"),
+        ("h4", "Executive Summary"),
+        ("h4", "Reviewer Focus Areas"),
+        ("h4", "Potential Regression Scenarios (Hypotheses)"),
+        ("h4", "Suggested Additional Tests"),
+        ("h4", "Referenced Evidence IDs"),
+        ("h3", "Limitations"),
+    ]
+
+    # Evidence table remains intact: header row + 2 evidence rows, every row has exactly 7 cells
+    assert dom.table_row_cell_counts == [7, 7, 7]
+
+    # Mentions and issue references are escaped in raw Markdown outside code spans
+    assert " @security-team" not in output
+    assert " @org/owners" not in output
+    assert " @org/team" not in output
+    assert " #123" not in output
+    assert " #42" not in output
+    assert " #99" not in output
+    assert " #777" not in output
+    assert r"\@org/team" in output
+    assert r"\#123" in output
+
+    # Legitimate non-ASCII UTF-8 filename preserved cleanly in rendered HTML
+    assert "über_日本語.cpp" in rendered_html
+
+
+def test_render_markdown_report_hardens_advisory_unavailable_malicious_metadata_and_error():
+    explanation = ExplanationResult(
+        status="unavailable",
+        provider="openai`[click](https://evil.com)`\x1b[31m\ud800",
+        model="gpt-4o``<script>alert(1)</script>``\u202e",
+        error_type="response`[evil](https://evil.com)`\x9b31m",
+        error=(
+            "Provider failed: [click](https://evil.com) <img src=x onerror=alert(1)> "
+            "mailto:ops@evil.com www.evil.com @org/team #123\n## Fake\x1b]0;pwn\x07\u202e\ud800"
+        ),
+    )
+
+    output = render_markdown_report(
+        risk_result=RiskResult(score=25, level="LOW", reasons=["Header/API files changed"]),
+        changed_files=["include/widget.hpp"],
+        diff_stats=DiffStats(1, 1, 0, 1),
+        cmake_signals=[],
+        api_signals=[],
+        execution_result=None,
+        recommendation="normal_review",
+        explanation=explanation,
+    )
+
+    output.encode("utf-8")
+    assert _DISALLOWED_CONTROL_OR_BIDI_RE.search(output) is None
+
+    _, tokens, dom = _inspect_rendered_markdown(output)
+    token_types = _collect_token_types(tokens)
+    assert "html_block" not in token_types
+    assert "html_inline" not in token_types
+    assert "a" not in dom.tags
+    assert "img" not in dom.tags
+    assert "script" not in dom.tags
+    assert dom.headings == [
+        ("h2", "PR Risk Report"),
+        ("h3", "Reasons"),
+        ("h3", "Changed Files"),
+        ("h3", "Diff Stats"),
+        ("h3", "Patch Signals"),
+        ("h3", "AI Evidence Summary (Advisory)"),
+        ("h3", "Limitations"),
+    ]
 
 
 def _command_result(

@@ -1,3 +1,8 @@
+import re
+
+from rich.console import Console
+
+from pr_risk import report as report_module
 from pr_risk.config import ConfigSource
 from pr_risk.diff_stats import DiffStats
 from pr_risk.git_diff import DiffMetadata
@@ -436,6 +441,159 @@ def test_print_report_outputs_advisory_explanation_unavailable_notice(capsys):
     assert "- Status: unavailable (timeout)" in output
     assert "- Provider: openai (gpt-4o-mini)" in output
     assert "- Notice: LLM provider request exceeded total deadline of 5s" in output
+
+
+_DISALLOWED_TERMINAL_CONTROL_OR_BIDI_RE = re.compile(
+    r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]"
+)
+
+
+def test_print_report_disables_rich_markup_and_strips_ansi_control_bidi_and_surrogates(
+    monkeypatch,
+):
+    recorded_console = Console(force_terminal=True, record=True, width=200)
+    monkeypatch.setattr(report_module, "Console", lambda *args, **kwargs: recorded_console)
+
+    changed_files = [
+        "src/[bold red]PWNED[/bold red][link=https://evil.com]click[/link].cpp",
+        "src/\x1b[31mred\x1b[0m_\x9b31mc1_\x1b]0;title\x07\x1b]8;;https://evil.com\x1b\\link\x1b]8;;\x1b\\\x9d52;c;abc\x9c\x1bP+q\x1b\\.cpp",
+        "src/trojan\u202eppc.txt\u2066iso\u2069\u200e\u200f\u061c.cpp",
+        "src/line1\n| 99 | fake_row |\r\u2028\x00null.cpp",
+        "src/surrogate_\ud800_\udfff_über_日本語.cpp",
+        'src/my "quoted" `backtick` | pipe <angle>.cpp',
+    ]
+    risk = RiskResult(
+        score=80,
+        uncapped_score=90,
+        level="HIGH [bold red]FAKE[/bold red]\x1b[31m",
+        reasons=[
+            "Reason [red]markup[/red] \x1b[31mANSI\x1b[0m \x9b32mC1\u202e\ud800",
+        ],
+        evidence=[
+            EvidenceItem(
+                id="API-001[red]x[/red]",
+                rule="header_api_files_changed",
+                category="api",
+                file="include/[link=https://evil.com]hdr[/link]\x1b]0;t\x07\u202e.hpp",
+                old_file="include/old_\ud800.hpp",
+                old_lines=(1,),
+                new_lines=(2,),
+                observation="Obs [bold]markup[/bold] \x1b[31mred\x1b[0m \x9b31mc1 \u202ebidi \x00null\nfake line",
+                points=25,
+                confidence="deterministic\x1b[0m",
+                kind="scoring",
+                related_ids=("API-002[red]ref[/red]\x1b[31m",),
+            ),
+        ],
+    )
+    metadata = DiffMetadata(
+        diff_mode="merge-base[red]x[/red]",
+        base_ref="origin/[bold]main[/bold]\x1b[31m\u202e",
+        base_sha="a" * 40 + "\ud800",
+        head_ref="feat/[link=https://evil.com]pr[/link]\x1b]0;title\x07",
+        head_sha="b" * 40 + "\x9b0m",
+        merge_base_sha="c" * 40,
+    )
+    config_source = ConfigSource(
+        kind="git-ref[red]k[/red]",
+        location="origin/main:.pr-risk.toml[bold]x[/bold]\x1b[31m\u202e\ud800",
+        commit_sha="d" * 40,
+    )
+    execution = ExecutionResult(
+        build=_command_result("build", 1, 2.0),
+        test=None,
+        executor="docker[red]exec[/red]\x1b[31m\u202e",
+        test_skipped=True,
+        test_skip_reason="Build [bold]failed[/bold]\x1b]8;;https://evil.com\x1b\\link\x1b]8;;\x1b\\\ud800",
+    )
+    explanation = ExplanationResult(
+        status="ok",
+        provider="openai[red]p[/red]\x1b[31m",
+        model="gpt-4o[bold]m[/bold]\u202e",
+        summary=LLMSummary(
+            executive_summary="Summary [bold red]FAKE[/bold red]\x1b[31m\x9b31m\u202e\ud800\nNext",
+            reviewer_focus_areas=(
+                CitedClaim(
+                    text="Focus [link=https://evil.com]click[/link]\x1b]0;title\x07\x00",
+                    evidence_ids=("API-001[red]x[/red]",),
+                ),
+            ),
+            potential_regression_hypotheses=(
+                CitedClaim(text="Hyp \u2066iso\u2069\x1b[33m", evidence_ids=("API-001",)),
+            ),
+            suggested_tests=(CitedClaim(text="Test über_日本語.cpp", evidence_ids=("API-001",)),),
+            referenced_evidence_ids=("API-001[red]x[/red]",),
+            provider="openai[red]p[/red]\x1b[31m",
+            model="gpt-4o[bold]m[/bold]\u202e",
+        ),
+    )
+
+    print_report(
+        changed_files,
+        risk,
+        cmake_signals=["CMake [red]signal[/red]\x1b[31m\u202e\ud800"],
+        api_signals=["API [link=https://evil.com]signal[/link]\x9b31m\x00"],
+        execution_result=execution,
+        diff_metadata=metadata,
+        config_source=config_source,
+        explanation=explanation,
+    )
+
+    plain_text = recorded_console.export_text(styles=False)
+    styled_text = recorded_console.export_text(styles=True)
+
+    # Valid UTF-8 with zero unpaired surrogates and zero control/BiDi sequences in plain output
+    plain_text.encode("utf-8")
+    styled_text.encode("utf-8")
+    assert _DISALLOWED_TERMINAL_CONTROL_OR_BIDI_RE.search(plain_text) is None
+
+    # Rich markup tags are preserved literally (never parsed as Rich styles or OSC-8 hyperlinks)
+    assert "[bold red]PWNED[/bold red]" in plain_text
+    assert "[link=https://evil.com]click[/link]" in plain_text
+    assert "[red]markup[/red]" in plain_text
+    assert "[bold]markup[/bold]" in plain_text
+    assert "[red]signal[/red]" in plain_text
+    assert "[bold]main[/bold]" in plain_text
+    assert "[bold]failed[/bold]" in plain_text
+    assert "[bold red]FAKE[/bold red]" in plain_text
+    assert "über_日本語.cpp" in plain_text
+
+    # No attacker-injected OSC hyperlinks, OSC titles, OSC 52, DCS, or 8-bit C1 sequences in styled output
+    assert "\x1b]" not in styled_text
+    assert "\x1bP" not in styled_text
+    assert "\x9b" not in styled_text
+    assert "\x9d" not in styled_text
+    assert "\u202e" not in styled_text
+    assert "\u2066" not in styled_text
+    assert "\x00" not in styled_text
+    # No red foreground ANSI style injected from untrusted [bold red] markup
+    assert "\x1b[1;31mPWNED" not in styled_text
+
+
+def test_print_report_hardens_advisory_unavailable_metadata_and_error(monkeypatch):
+    recorded_console = Console(force_terminal=True, record=True, width=200)
+    monkeypatch.setattr(report_module, "Console", lambda *args, **kwargs: recorded_console)
+
+    risk = RiskResult(score=25, level="LOW", reasons=["Header/API files changed"])
+    explanation = ExplanationResult(
+        status="unavailable",
+        provider="openai[red]p[/red]\x1b[31m\ud800",
+        model="gpt-4o\x9b31m\u202e",
+        error_type="response[bold]err[/bold]\x1b]0;t\x07",
+        error="Failure [link=https://evil.com]click[/link]\x1b[31m\u202e\ud800\nsecond line",
+    )
+
+    print_report(["include/widget.hpp"], risk, explanation=explanation)
+
+    plain_text = recorded_console.export_text(styles=False)
+    styled_text = recorded_console.export_text(styles=True)
+    plain_text.encode("utf-8")
+    assert _DISALLOWED_TERMINAL_CONTROL_OR_BIDI_RE.search(plain_text) is None
+    assert "[red]p[/red]" in plain_text
+    assert "[bold]err[/bold]" in plain_text
+    assert "[link=https://evil.com]click[/link]" in plain_text
+    assert "\x1b]" not in styled_text
+    assert "\x9b" not in styled_text
 
 
 def _command_result(

@@ -223,7 +223,8 @@ def _run_analyze(
                     diff_metadata=diff_metadata,
                     config_source=report_config_source,
                     explanation=explanation,
-                )
+                ),
+                allow_nan=False,
             )
         )
     elif output_format == "markdown":
@@ -318,7 +319,30 @@ def _json_report(
         payload["metadata"] = metadata
     if explanation is not None:
         payload["explanation"] = explanation.to_dict()  # type: ignore[attr-defined]
-    return payload
+    return _sanitize_json_value(payload)  # type: ignore[return-value]
+
+
+def _replace_unpaired_surrogates(text: str) -> str:
+    try:
+        text.encode("utf-8")
+        return text
+    except UnicodeEncodeError:
+        return text.encode("utf-8", errors="replace").decode("utf-8")
+
+
+def _sanitize_json_value(value: object) -> object:
+    if isinstance(value, str):
+        return _replace_unpaired_surrogates(value)
+    if isinstance(value, list):
+        return [_sanitize_json_value(item) for item in value]
+    if isinstance(value, tuple):
+        return [_sanitize_json_value(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            _replace_unpaired_surrogates(str(key)): _sanitize_json_value(item)
+            for key, item in value.items()
+        }
+    return value
 
 
 def _json_evidence_item(item: risk.EvidenceItem) -> dict[str, object]:

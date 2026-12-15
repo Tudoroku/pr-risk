@@ -2382,3 +2382,162 @@ def test_analyze_explain_renders_success_and_fallback_in_text_and_markdown(
     assert "AI Evidence Summary (Advisory)" in surrogate_out
     assert "unavailable" in surrogate_out
     assert "invalid Unicode" in surrogate_out
+
+
+def test_analyze_json_guarantees_rfc8259_utf8_and_preserves_legitimate_unusual_paths(
+    monkeypatch, capsys
+):
+    legitimate_unusual = [
+        'src/my "quoted" \'file\' (copy).cpp',
+        "src/pipe|backtick`bracket[1]<tag>.cpp",
+        "src/über_résumé_日本語.cpp",
+    ]
+    surrogate_file = "src/bad_\ud800_surrogate_\udfff.cpp"
+    all_files = [*legitimate_unusual, surrogate_file]
+    risk_result = RiskResult(
+        score=45,
+        uncapped_score=45,
+        level="MEDIUM",
+        reasons=["Source implementation files changed"],
+        evidence=[
+            cli.risk.EvidenceItem(
+                id="SRC-001",
+                rule="source_files_changed",
+                category="source",
+                file=surrogate_file,
+                old_file=None,
+                old_lines=(),
+                new_lines=(),
+                observation=f"Source files changed ({surrogate_file})",
+                points=20,
+                confidence="deterministic",
+            )
+        ],
+    )
+    stats = DiffStats(files_changed=len(all_files), lines_added=20, lines_deleted=5, total_churn=25)
+    metadata = git_diff.DiffMetadata(
+        diff_mode="working-tree",
+        base_ref="origin/main_\ud800",
+        base_sha="a" * 40,
+        head_ref=None,
+        head_sha="b" * 40,
+        merge_base_sha=None,
+    )
+
+    monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", lambda **kwargs: metadata)
+    monkeypatch.setattr(cli.git_diff, "get_changed_files", lambda repo, base, *, metadata=None: all_files)
+    monkeypatch.setattr(cli.git_diff, "get_diff_numstat", lambda repo, base, *, metadata=None: "")
+    monkeypatch.setattr(cli.git_diff, "get_diff_patch", lambda repo, base, *, metadata=None: "")
+    monkeypatch.setattr(cli.diff_stats, "parse_numstat", lambda _text: stats)
+    monkeypatch.setattr(cli.cmake_analysis, "analyze_cmake_change_details", lambda _text: [])
+    monkeypatch.setattr(cli.api_change, "analyze_api_change_details", lambda _text: [])
+    monkeypatch.setattr(cli.risk, "calculate_risk", lambda *args, **kwargs: risk_result)
+
+    exit_code = cli.app(["analyze", "--repo", ".", "--base", "main", "--format", "json"])
+    captured = capsys.readouterr()
+
+    assert exit_code == 0
+    assert captured.err == ""
+    captured.out.encode("utf-8")
+    # Strict RFC 8259: no unpaired UTF-16 surrogate escapes in raw JSON output
+    assert "\\ud800" not in captured.out.lower()
+    assert "\\udfff" not in captured.out.lower()
+
+    payload = json.loads(captured.out)
+    # Legitimate ASCII & UTF-8 paths remain unmangled in machine-readable JSON
+    assert payload["changed_files"][:3] == legitimate_unusual
+    # Unpaired surrogates are safely replaced without leaking UTF-16 surrogates
+    assert payload["changed_files"][3] == "src/bad_?_surrogate_?.cpp"
+    assert payload["evidence"][0]["file"] == "src/bad_?_surrogate_?.cpp"
+    assert payload["metadata"]["base_ref"] == "origin/main_?"
+
+
+@pytest.mark.parametrize("output_format", ["text", "markdown", "json"])
+def test_analyze_hostile_files_and_malformed_provider_metadata_preserve_determinism_and_ci_exit(
+    monkeypatch, tmp_path, capsys, output_format
+):
+    from markdown_it import MarkdownIt
+    from pr_risk import llm_provider
+
+    hostile_files = [
+        "include/[evil](https://evil.com)<script>alert(1)</script>\x1b[31m\u202e.hpp",
+        "src/a`b`|c\n## Fake [bold red]PWN[/bold red]\ud800.cpp",
+        "src/über_日本語.cpp",
+    ]
+    stats = DiffStats(files_changed=3, lines_added=40, lines_deleted=5, total_churn=45)
+    metadata = git_diff.DiffMetadata(
+        diff_mode="merge-base",
+        base_ref="origin/main`[evil](https://evil.com)`\x1b[31m",
+        base_sha="a" * 40,
+        head_ref="feat/[red]bad[/red]\u202e\ud800",
+        head_sha="b" * 40,
+        merge_base_sha="c" * 40,
+    )
+    real_risk = cli.risk.calculate_risk(hostile_files, stats, [], [])
+
+    monkeypatch.setattr(cli.git_diff, "resolve_diff_metadata", lambda **kwargs: metadata)
+    monkeypatch.setattr(cli.git_diff, "get_changed_files", lambda repo, base, *, metadata=None: hostile_files)
+    monkeypatch.setattr(cli.git_diff, "get_diff_numstat", lambda repo, base, *, metadata=None: "")
+    monkeypatch.setattr(cli.git_diff, "get_diff_patch", lambda repo, base, *, metadata=None: "")
+    monkeypatch.setattr(cli.diff_stats, "parse_numstat", lambda _text: stats)
+    monkeypatch.setattr(cli.cmake_analysis, "analyze_cmake_change_details", lambda _text: [])
+    monkeypatch.setattr(cli.api_change, "analyze_api_change_details", lambda _text: [])
+    monkeypatch.setattr(cli.risk, "calculate_risk", lambda *args, **kwargs: real_risk)
+    _clear_llm_env(monkeypatch)
+
+    class HostileUnavailableProvider:
+        name = "openai`[evil](https://evil.com)`\x1b[31m\ud800"
+        model = "gpt-4o[bold red]M[/bold red]\u202e\udfff"
+
+        def complete(self, request):
+            raise llm_provider.LLMProviderError(
+                "Upstream failed [click](https://evil.com) <script>1</script>\x9b31m\u202e\ud800"
+            )
+
+    monkeypatch.setenv("PR_RISK_LLM_API_KEY", "sk-test-key-000000000000")
+    monkeypatch.setattr("pr_risk.llm_summary.create_provider", lambda _cfg: HostileUnavailableProvider())
+
+    base_args = [
+        "analyze",
+        "--repo",
+        str(tmp_path),
+        "--base",
+        "main",
+        "--diff-mode",
+        "merge-base",
+        "--format",
+        output_format,
+        "--ci",
+        "--fail-on",
+        "medium",
+    ]
+    baseline_exit = cli.app(base_args)
+    baseline_out = capsys.readouterr().out
+    explain_exit = cli.app([*base_args, "--explain"])
+    explain_out = capsys.readouterr().out
+
+    assert explain_exit == baseline_exit == 1
+    baseline_out.encode("utf-8")
+    explain_out.encode("utf-8")
+
+    if output_format == "json":
+        base_payload = json.loads(baseline_out)
+        exp_payload = json.loads(explain_out)
+        assert "\\ud800" not in explain_out.lower()
+        assert "\\udfff" not in explain_out.lower()
+        assert exp_payload["explanation"]["status"] == "unavailable"
+        assert {k: v for k, v in exp_payload.items() if k != "explanation"} == base_payload
+    elif output_format == "markdown":
+        md = MarkdownIt("gfm-like", {"html": True, "linkify": True})
+        rendered = md.render(explain_out)
+        assert "<a " not in rendered
+        assert "<script" not in rendered
+        assert "\x1b" not in explain_out
+        assert "\x9b" not in explain_out
+        assert "\u202e" not in explain_out
+    else:
+        assert "\x1b" not in explain_out
+        assert "\x9b" not in explain_out
+        assert "\u202e" not in explain_out
+        assert "[bold red]PWN[/bold red]" in explain_out
+        assert "[bold red]M[/bold red]" in explain_out

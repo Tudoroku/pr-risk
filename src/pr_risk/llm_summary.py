@@ -34,7 +34,16 @@ MAX_CLAIM_EVIDENCE_IDS = 10
 MAX_EXECUTIVE_SUMMARY_CHARS = 1200
 MAX_LIST_ITEM_CHARS = 400
 
-_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_ANSI_ESCAPE_RE = re.compile(
+    r"(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?"
+    r"|(?:\x1b[PX^_]|[\x90\x98\x9e\x9f])[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?"
+    r"|(?:\x1b\[|\x9b)[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]"
+    r"|(?:\x1b\[|\x9b)[\x30-\x3f]*[\x20-\x2f]*$"
+    r"|\x1b[\x20-\x2f]*[\x30-\x7e]"
+)
+_BIDI_CONTROLS_RE = re.compile(r"[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+")
+_LINE_BREAK_WHITESPACE_RE = re.compile(r"[\t\n\v\f\r\x85\u2028\u2029]+")
+_OTHER_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0e-\x1f\x7f\x80-\x84\x86-\x9f]+")
 _DELIMITER_ESCAPE_RE = re.compile(r"</?\s*untrusted_pr_evidence\s*>", re.IGNORECASE)
 # Best-effort defense-in-depth token redaction for common credential prefixes.
 # This is NOT a guarantee against all possible secret leakage; input minimization
@@ -292,9 +301,22 @@ def parse_and_validate_summary(
     model: str,
     strict_evidence_ids: bool = True,
 ) -> LLMSummary:
+    if not isinstance(raw_content, str):
+        raise LLMResponseError("LLM output must be a string")
+    if not isinstance(provider, str):
+        raise LLMResponseError("LLM provider name must be a non-empty string")
+    if not isinstance(model, str):
+        raise LLMResponseError("LLM model name must be a non-empty string")
     _reject_invalid_unicode(raw_content, "LLM output")
     _reject_invalid_unicode(provider, "LLM provider name")
     _reject_invalid_unicode(model, "LLM model name")
+
+    sanitized_provider = _sanitize_metadata_value(provider)
+    if not sanitized_provider:
+        raise LLMResponseError("LLM provider name must be a non-empty string")
+    sanitized_model = _sanitize_metadata_value(model)
+    if not sanitized_model:
+        raise LLMResponseError("LLM model name must be a non-empty string")
 
     cleaned = raw_content.strip()
     fence_match = _CODE_FENCE_RE.match(cleaned)
@@ -362,8 +384,8 @@ def parse_and_validate_summary(
         potential_regression_hypotheses=regression_hypotheses,
         suggested_tests=suggested_tests,
         referenced_evidence_ids=tuple(combined_refs),
-        provider=provider,
-        model=model,
+        provider=sanitized_provider,
+        model=sanitized_model,
     )
 
 
@@ -449,19 +471,30 @@ def generate_advisory_explanation(
     strict_evidence_ids: bool = True,
 ) -> ExplanationResult:
     """Generate a non-authoritative AI explanation, degrading gracefully on any error."""
-    resolved_provider_name: str | None = (
-        provider.name if provider is not None else (config.provider if config is not None else None)
-    )
-    resolved_model_name: str | None = (
-        provider.model if provider is not None else (config.model if config is not None else None)
-    )
+    resolved_provider_name: str | None = None
+    resolved_model_name: str | None = None
     try:
+        if provider is not None:
+            resolved_provider_name = _sanitize_metadata_value(getattr(provider, "name", None))
+            resolved_model_name = _sanitize_metadata_value(getattr(provider, "model", None))
+        elif config is not None:
+            resolved_provider_name = _sanitize_metadata_value(getattr(config, "provider", None))
+            resolved_model_name = _sanitize_metadata_value(getattr(config, "model", None))
+
         active_provider = provider
         if active_provider is None:
             resolved_config = config if config is not None else ProviderConfig.from_env()
-            resolved_provider_name = resolved_config.provider
-            resolved_model_name = resolved_config.model
+            resolved_provider_name = _sanitize_metadata_value(resolved_config.provider)
+            resolved_model_name = _sanitize_metadata_value(resolved_config.model)
             active_provider = create_provider(resolved_config)
+            resolved_provider_name = (
+                _sanitize_metadata_value(getattr(active_provider, "name", None))
+                or resolved_provider_name
+            )
+            resolved_model_name = (
+                _sanitize_metadata_value(getattr(active_provider, "model", None))
+                or resolved_model_name
+            )
 
         summary = generate_evidence_summary(
             risk_result=risk_result,
@@ -479,40 +512,35 @@ def generate_advisory_explanation(
             model=summary.model,
         )
     except LLMConfigurationError as exc:
-        return ExplanationResult(
-            status="unavailable",
+        return _unavailable_explanation(
             provider=resolved_provider_name,
             model=resolved_model_name,
             error_type="configuration",
-            error=_sanitize_error_message(str(exc)),
+            error=str(exc),
         )
     except LLMTimeoutError as exc:
-        return ExplanationResult(
-            status="unavailable",
+        return _unavailable_explanation(
             provider=resolved_provider_name,
             model=resolved_model_name,
             error_type="timeout",
-            error=_sanitize_error_message(str(exc)),
+            error=str(exc),
         )
     except LLMProviderError as exc:
-        return ExplanationResult(
-            status="unavailable",
+        return _unavailable_explanation(
             provider=resolved_provider_name,
             model=resolved_model_name,
             error_type="provider",
-            error=_sanitize_error_message(str(exc)),
+            error=str(exc),
         )
     except LLMResponseError as exc:
-        return ExplanationResult(
-            status="unavailable",
+        return _unavailable_explanation(
             provider=resolved_provider_name,
             model=resolved_model_name,
             error_type="response",
-            error=_sanitize_error_message(str(exc)),
+            error=str(exc),
         )
     except Exception as exc:
-        return ExplanationResult(
-            status="unavailable",
+        return _unavailable_explanation(
             provider=resolved_provider_name,
             model=resolved_model_name,
             error_type="unexpected",
@@ -520,9 +548,32 @@ def generate_advisory_explanation(
         )
 
 
+def _unavailable_explanation(
+    *,
+    provider: str | None,
+    model: str | None,
+    error_type: str,
+    error: str,
+) -> ExplanationResult:
+    return ExplanationResult(
+        status="unavailable",
+        provider=_sanitize_metadata_value(provider),
+        model=_sanitize_metadata_value(model),
+        error_type=_sanitize_metadata_value(error_type) or "error",
+        error=_sanitize_error_message(error),
+    )
+
+
 def _sanitize_error_message(message: str) -> str:
     cleaned = _sanitize_untrusted_text(message, MAX_FIELD_CHARS)
     return cleaned or "Advisory AI summary unavailable."
+
+
+def _sanitize_metadata_value(value: object, *, max_len: int = MAX_FIELD_CHARS) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = _sanitize_untrusted_text(value, max_len)
+    return cleaned or None
 
 
 def _select_prioritized_evidence(
@@ -585,7 +636,7 @@ def _summarize_execution_status(execution_result: ExecutionResult | None) -> dic
     )
     return {
         "run": True,
-        "executor": execution_result.executor,
+        "executor": _sanitize_untrusted_text(execution_result.executor, MAX_FIELD_CHARS),
         "build_status": _command_status(execution_result.build),
         "test_status": test_status,
         "test_skip_reason": (
@@ -606,10 +657,22 @@ def _command_status(command_result: CommandResult | None) -> str:
     return "failed"
 
 
+def _strip_control_and_bidi(text: str) -> str:
+    sanitized = _BIDI_CONTROLS_RE.sub("", text)
+    while True:
+        updated = _ANSI_ESCAPE_RE.sub("", sanitized)
+        if updated == sanitized:
+            break
+        sanitized = updated
+    sanitized = _LINE_BREAK_WHITESPACE_RE.sub(" ", sanitized)
+    sanitized = _OTHER_CONTROL_CHARS_RE.sub("", sanitized)
+    return " ".join(sanitized.split())
+
+
 def _sanitize_untrusted_text(text: str, max_len: int) -> str:
     """Apply best-effort sanitization to untrusted repository text."""
     sanitized = text.encode("utf-8", errors="replace").decode("utf-8")
-    sanitized = _CONTROL_CHARS_RE.sub(" ", sanitized)
+    sanitized = _strip_control_and_bidi(sanitized)
     sanitized = _DELIMITER_ESCAPE_RE.sub("[untrusted_pr_evidence]", sanitized)
     for pattern in _BEST_EFFORT_SECRET_PATTERNS:
         sanitized = pattern.sub("[REDACTED]", sanitized)
@@ -635,7 +698,7 @@ def _require_non_empty_string(data: dict[str, Any], key: str, *, max_len: int) -
     if not isinstance(value, str) or not value.strip():
         raise LLMResponseError(f"LLM output field '{key}' must be a non-empty string")
     _reject_invalid_unicode(value, f"LLM output field '{key}'")
-    cleaned = " ".join(_CONTROL_CHARS_RE.sub(" ", value).split())
+    cleaned = _strip_control_and_bidi(value)
     if not cleaned:
         raise LLMResponseError(f"LLM output field '{key}' must be a non-empty string")
     if len(cleaned) > max_len:

@@ -189,6 +189,10 @@ def validate_provider_config(config: ProviderConfig) -> ProviderConfig:
         raise LLMConfigurationError(f"Unsupported LLM provider '{config.provider}' (supported: {allowed})")
     if not isinstance(config.model, str) or not config.model.strip():
         raise LLMConfigurationError("model must be a non-empty string")
+    try:
+        config.model.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise LLMConfigurationError("model contains invalid Unicode (unpaired surrogate)") from exc
     validate_base_url(config.base_url)
     validate_timeout(config.timeout_seconds)
     validate_max_output_tokens(config.max_output_tokens)

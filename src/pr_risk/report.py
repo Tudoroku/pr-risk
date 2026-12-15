@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 from rich import box
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
 from pr_risk.config import ConfigSource
 from pr_risk.diff_stats import DiffStats
@@ -50,11 +52,11 @@ def print_report(
         console.print(f"Risk score: {risk.score}/100 (uncapped: {risk.uncapped_score})")
     else:
         console.print(f"Risk score: {risk.score}/100")
-    console.print(f"Risk level: {risk.level}")
+    console.print(f"Risk level: {_sanitize_terminal_text(risk.level)}", markup=False, soft_wrap=True)
     _print_recommendation(console, risk, execution_result)
     console.print("Reasons:")
     for reason in risk.reasons:
-        console.print(f"- {reason}")
+        console.print(f"- {_sanitize_terminal_text(reason)}", markup=False, soft_wrap=True)
     if risk.evidence:
         _print_evidence(console, risk.evidence)
     _print_patch_signals(console, cmake_signals or [], api_signals or [])
@@ -71,54 +73,73 @@ def _print_analysis_metadata(
 ) -> None:
     console.print("Analysis Metadata:")
     if diff_metadata is not None:
-        console.print(f"- Diff mode: {diff_metadata.diff_mode}", soft_wrap=True)
-        console.print(f"- Base: {diff_metadata.base_ref} ({diff_metadata.base_sha})", soft_wrap=True)
+        diff_mode = _sanitize_terminal_text(diff_metadata.diff_mode)
+        base_ref = _sanitize_terminal_text(diff_metadata.base_ref)
+        base_sha = _sanitize_terminal_text(diff_metadata.base_sha)
+        console.print(f"- Diff mode: {diff_mode}", markup=False, soft_wrap=True)
+        console.print(f"- Base: {base_ref} ({base_sha})", markup=False, soft_wrap=True)
         if diff_metadata.diff_mode == "merge-base":
-            console.print(f"- Head: {diff_metadata.head_ref} ({diff_metadata.head_sha})", soft_wrap=True)
-            console.print(f"- Merge base: {diff_metadata.merge_base_sha}", soft_wrap=True)
+            head_ref = _sanitize_terminal_text(diff_metadata.head_ref or "")
+            head_sha = _sanitize_terminal_text(diff_metadata.head_sha or "")
+            merge_base_sha = _sanitize_terminal_text(diff_metadata.merge_base_sha or "")
+            console.print(f"- Head: {head_ref} ({head_sha})", markup=False, soft_wrap=True)
+            console.print(f"- Merge base: {merge_base_sha}", markup=False, soft_wrap=True)
         elif diff_metadata.head_sha is not None:
-            console.print(f"- Head: working tree (HEAD {diff_metadata.head_sha})", soft_wrap=True)
+            head_sha = _sanitize_terminal_text(diff_metadata.head_sha)
+            console.print(f"- Head: working tree (HEAD {head_sha})", markup=False, soft_wrap=True)
         else:
-            console.print("- Head: working tree", soft_wrap=True)
+            console.print("- Head: working tree", markup=False, soft_wrap=True)
     if config_source is not None:
-        console.print(f"- Config source: {_format_config_source(config_source)}", soft_wrap=True)
+        console.print(f"- Config source: {_format_config_source(config_source)}", markup=False, soft_wrap=True)
 
 
 def _format_config_source(config_source: ConfigSource) -> str:
+    kind = _sanitize_terminal_text(config_source.kind)
     details = []
     if config_source.location:
-        details.append(config_source.location)
+        location = _sanitize_terminal_text(config_source.location)
+        if location:
+            details.append(location)
     if config_source.commit_sha:
-        details.append(config_source.commit_sha)
+        commit_sha = _sanitize_terminal_text(config_source.commit_sha)
+        if commit_sha:
+            details.append(commit_sha)
     if not details:
-        return config_source.kind
-    return f"{config_source.kind} ({', '.join(details)})"
+        return kind
+    return f"{kind} ({', '.join(details)})"
 
 
 def _print_evidence(console: Console, evidence: list[EvidenceItem]) -> None:
     console.print("Evidence:")
     for item in evidence:
+        item_id = _sanitize_terminal_text(item.id)
+        confidence = _sanitize_terminal_text(item.confidence)
+        observation = _sanitize_terminal_text(item.observation)
         location = _format_evidence_location(item)
         suffix = f" [{location}]" if location else ""
         if item.kind == "observation":
-            badge = f"observation, {item.confidence}"
+            badge = f"observation, {confidence}"
         else:
-            badge = f"+{item.points}, {item.confidence}"
-        related = f" (refs: {', '.join(item.related_ids)})" if item.related_ids else ""
+            badge = f"+{item.points}, {confidence}"
+        related_ids = [_sanitize_terminal_text(ref_id) for ref_id in item.related_ids]
+        related_ids = [ref_id for ref_id in related_ids if ref_id]
+        related = f" (refs: {', '.join(related_ids)})" if related_ids else ""
         console.print(
-            f"- [{item.id}] ({badge}) {item.observation}{suffix}{related}",
+            f"- [{item_id}] ({badge}) {observation}{suffix}{related}",
             markup=False,
             soft_wrap=True,
         )
 
 
 def _format_evidence_location(item: EvidenceItem) -> str:
-    if not item.file and not item.old_file:
+    file_path = _sanitize_terminal_text(item.file) if item.file else ""
+    old_file_path = _sanitize_terminal_text(item.old_file) if item.old_file else ""
+    if not file_path and not old_file_path:
         return ""
-    if item.old_file and item.file and item.old_file != item.file:
-        path_text = f"{item.old_file} -> {item.file}"
+    if old_file_path and file_path and old_file_path != file_path:
+        path_text = f"{old_file_path} -> {file_path}"
     else:
-        path_text = item.file or item.old_file or ""
+        path_text = file_path or old_file_path
 
     line_parts = []
     if item.old_lines:
@@ -136,9 +157,9 @@ def _print_recommendation(
     execution_result: ExecutionResult | None,
 ) -> None:
     recommendation = recommend_review(risk, execution_result)
-    message = _RECOMMENDATION_MESSAGES[recommendation]
+    message = _RECOMMENDATION_MESSAGES.get(recommendation, _sanitize_terminal_text(recommendation))
     console.print("Recommendation:")
-    console.print(f"- {message}")
+    console.print(f"- {message}", markup=False, soft_wrap=True)
 
 
 def _print_patch_signals(console: Console, cmake_signals: list[str], api_signals: list[str]) -> None:
@@ -150,23 +171,23 @@ def _print_patch_signals(console: Console, cmake_signals: list[str], api_signals
     if cmake_signals:
         console.print("CMake:")
         for signal in cmake_signals:
-            console.print(f"- {signal}")
+            console.print(f"- {_sanitize_terminal_text(signal)}", markup=False, soft_wrap=True)
 
     if api_signals:
         console.print("Header/API:")
         for signal in api_signals:
-            console.print(f"- {signal}")
+            console.print(f"- {_sanitize_terminal_text(signal)}", markup=False, soft_wrap=True)
 
 
 def _print_execution_checks(console: Console, execution_result: ExecutionResult) -> None:
     console.print("Execution Checks:")
-    console.print(f"Executor: {execution_result.executor}")
+    console.print(f"Executor: {_sanitize_terminal_text(execution_result.executor)}", markup=False, soft_wrap=True)
     if execution_result.build is None and execution_result.test is None and not execution_result.test_skipped:
         console.print("No execution commands configured")
         return
 
-    console.print(f"- Build: {_format_command_status(execution_result.build)}")
-    console.print(f"- Test: {_format_test_status(execution_result)}")
+    console.print(f"- Build: {_format_command_status(execution_result.build)}", markup=False, soft_wrap=True)
+    console.print(f"- Test: {_format_test_status(execution_result)}", markup=False, soft_wrap=True)
 
 
 def _print_explanation(console: Console, explanation: ExplanationResult) -> None:
@@ -177,29 +198,37 @@ def _print_explanation(console: Console, explanation: ExplanationResult) -> None
         soft_wrap=True,
     )
     if explanation.status != "ok" or explanation.summary is None:
-        error_type = _safe_utf8(explanation.error_type or "error")
+        error_type = _sanitize_terminal_text(explanation.error_type or "error") or "error"
         console.print(f"- Status: unavailable ({error_type})", markup=False, soft_wrap=True)
         if explanation.provider and explanation.model:
-            console.print(
-                f"- Provider: {_safe_utf8(explanation.provider)} ({_safe_utf8(explanation.model)})",
-                markup=False,
-                soft_wrap=True,
-            )
+            provider = _sanitize_terminal_text(explanation.provider)
+            model = _sanitize_terminal_text(explanation.model)
+            if provider and model:
+                console.print(
+                    f"- Provider: {provider} ({model})",
+                    markup=False,
+                    soft_wrap=True,
+                )
+        notice = _sanitize_terminal_text(explanation.error or "Advisory AI summary unavailable.")
+        if not notice:
+            notice = "Advisory AI summary unavailable."
         console.print(
-            f"- Notice: {_safe_utf8(explanation.error or 'Advisory AI summary unavailable.')}",
+            f"- Notice: {notice}",
             markup=False,
             soft_wrap=True,
         )
         return
 
     summary = explanation.summary
+    provider = _sanitize_terminal_text(summary.provider) or "unknown"
+    model = _sanitize_terminal_text(summary.model) or "unknown"
     console.print(
-        f"Provider: {_safe_utf8(summary.provider)} ({_safe_utf8(summary.model)})",
+        f"Provider: {provider} ({model})",
         markup=False,
         soft_wrap=True,
     )
     console.print("Executive Summary:")
-    console.print(f"- {_safe_utf8(summary.executive_summary)}", markup=False, soft_wrap=True)
+    console.print(f"- {_sanitize_terminal_text(summary.executive_summary)}", markup=False, soft_wrap=True)
 
     console.print("Reviewer Focus Areas:")
     _print_cited_claims(console, summary.reviewer_focus_areas)
@@ -211,12 +240,17 @@ def _print_explanation(console: Console, explanation: ExplanationResult) -> None
     _print_cited_claims(console, summary.suggested_tests)
 
     if summary.referenced_evidence_ids:
-        refs = ", ".join(_safe_utf8(ref_id) for ref_id in summary.referenced_evidence_ids)
-        console.print(
-            f"Referenced Evidence IDs: {refs}",
-            markup=False,
-            soft_wrap=True,
-        )
+        sanitized_refs = [
+            ref for ref_id in summary.referenced_evidence_ids if (ref := _sanitize_terminal_text(ref_id))
+        ]
+        if sanitized_refs:
+            console.print(
+                f"Referenced Evidence IDs: {', '.join(sanitized_refs)}",
+                markup=False,
+                soft_wrap=True,
+            )
+        else:
+            console.print("Referenced Evidence IDs: None")
     else:
         console.print("Referenced Evidence IDs: None")
 
@@ -232,21 +266,45 @@ def _print_cited_claims(
         return
 
     for claim in claims:
-        refs = (
-            f" [{', '.join(_safe_utf8(ref_id) for ref_id in claim.evidence_ids)}]"
-            if claim.evidence_ids
-            else ""
-        )
-        console.print(f"- {prefix}{_safe_utf8(claim.text)}{refs}", markup=False, soft_wrap=True)
+        sanitized_ids = [
+            ref for ref_id in claim.evidence_ids if (ref := _sanitize_terminal_text(ref_id))
+        ]
+        refs = f" [{', '.join(sanitized_ids)}]" if sanitized_ids else ""
+        console.print(f"- {prefix}{_sanitize_terminal_text(claim.text)}{refs}", markup=False, soft_wrap=True)
+
+
+_ANSI_ESCAPE_RE = re.compile(
+    r"(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?"
+    r"|(?:\x1b[PX^_]|[\x90\x98\x9e\x9f])[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?"
+    r"|(?:\x1b\[|\x9b)[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]"
+    r"|(?:\x1b\[|\x9b)[\x30-\x3f]*[\x20-\x2f]*$"
+    r"|\x1b[\x20-\x2f]*[\x30-\x7e]"
+)
+_BIDI_CONTROLS_RE = re.compile(r"[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+")
+_LINE_BREAK_WHITESPACE_RE = re.compile(r"[\t\n\v\f\r\x85\u2028\u2029]+")
+_OTHER_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0e-\x1f\x7f\x80-\x84\x86-\x9f]+")
 
 
 def _safe_utf8(text: str) -> str:
     return text.encode("utf-8", errors="replace").decode("utf-8")
 
 
+def _sanitize_terminal_text(text: str) -> str:
+    sanitized = _safe_utf8(text)
+    sanitized = _BIDI_CONTROLS_RE.sub("", sanitized)
+    while True:
+        updated = _ANSI_ESCAPE_RE.sub("", sanitized)
+        if updated == sanitized:
+            break
+        sanitized = updated
+    sanitized = _LINE_BREAK_WHITESPACE_RE.sub(" ", sanitized)
+    sanitized = _OTHER_CONTROL_CHARS_RE.sub("", sanitized)
+    return sanitized.strip()
+
+
 def _format_test_status(execution_result: ExecutionResult) -> str:
     if execution_result.test_skipped:
-        reason = execution_result.test_skip_reason or "Skipped"
+        reason = _sanitize_terminal_text(execution_result.test_skip_reason or "Skipped") or "Skipped"
         return f"skipped ({reason})"
 
     return _format_command_status(execution_result.test)
@@ -277,7 +335,7 @@ def _changed_files_table(changed_files: list[str]) -> Table:
     table.add_column("File")
 
     for index, path in enumerate(changed_files, start=1):
-        table.add_row(str(index), path)
+        table.add_row(str(index), Text(_sanitize_terminal_text(path)))
 
     return table
 

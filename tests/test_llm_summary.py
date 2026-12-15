@@ -695,3 +695,149 @@ def test_generate_advisory_explanation_degrades_gracefully_across_error_types(mo
         assert outcome.model == "stub-1"
         assert outcome.error is not None
         assert "sk-super-secret" not in outcome.error
+
+
+def test_outbound_and_inbound_llm_sanitization_strips_ansi_c0_c1_and_bidi():
+    risk_result, changed_files, stats, execution = _sample_analysis()
+    hostile_file = (
+        "src/\x1b[31mred\x1b[0m_\x9b31mc1_\x1b]0;title\x07"
+        "\x1b]8;;https://evil.com\x1b\\link\x1b]8;;\x1b\\\x9d52;c;abc\x9c"
+        "\u202eppc.txt\u2066iso\u2069\u200e\u200f\u061c\x00\ud800.cpp"
+    )
+    summary_input = build_summary_input(
+        risk_result=risk_result,
+        recommendation="require_senior_review",
+        changed_files=[*changed_files, hostile_file],
+        diff_stats=stats,
+        execution_result=execution,
+    )
+    _, user_prompt = build_prompts(summary_input, max_input_chars=4000)
+    user_prompt.encode("utf-8")
+    for forbidden in ("\x1b", "\x9b", "\x9d", "\x9c", "\x00", "\u202e", "\u2066", "\u200e", "\u061c"):
+        assert forbidden not in user_prompt
+
+    # Inbound LLM output strips ANSI/C1/BiDi from text, provider, and model
+    valid_ids = {"API-001"}
+    parsed = parse_and_validate_summary(
+        json.dumps(
+            {
+                "executive_summary": "Summary \x1b[31mred\x1b[0m \x9b31mc1 \u202eoverride\u202c",
+                "reviewer_focus_areas": [
+                    {
+                        "text": "Check \x1b]8;;https://evil.com\x1b\\header\x1b]8;;\x1b\\\u2066iso\u2069",
+                        "evidence_ids": ["API-001"],
+                    }
+                ],
+                "potential_regression_hypotheses": [],
+                "suggested_tests": [],
+                "referenced_evidence_ids": ["API-001"],
+            }
+        ),
+        valid_evidence_ids=valid_ids,
+        provider="openai\x1b[31m\u202e",
+        model="gpt-4o\x9b31m\x1b]0;t\x07",
+    )
+    assert parsed.executive_summary == "Summary red c1 override"
+    assert parsed.reviewer_focus_areas[0].text == "Check headeriso"
+    assert parsed.provider == "openai"
+    assert parsed.model == "gpt-4o"
+
+    # Inbound field containing ONLY invisible ANSI/BiDi/control chars is rejected as empty
+    invisible_only = json.dumps(
+        {
+            "executive_summary": "\x1b[31m\x1b[0m\u202e\u2066\x00",
+            "reviewer_focus_areas": [],
+            "potential_regression_hypotheses": [],
+            "suggested_tests": [],
+            "referenced_evidence_ids": [],
+        }
+    )
+    with pytest.raises(LLMResponseError, match="non-empty string"):
+        parse_and_validate_summary(
+            invisible_only, valid_evidence_ids=set(), provider="stub", model="stub-1"
+        )
+
+
+def test_generate_advisory_explanation_sanitizes_provider_model_and_errors_on_all_paths():
+    risk_result, changed_files, stats, execution = _sample_analysis()
+
+    class HostileFailingProvider:
+        def __init__(self, exc: Exception) -> None:
+            self._exc = exc
+
+        @property
+        def name(self) -> str:
+            return "openai\x1b[31m\u202e\ud800"
+
+        @property
+        def model(self) -> str:
+            return "gpt-4o\x9b31m\x1b]0;title\x07\udfff"
+
+        def complete(self, request: ProviderRequest) -> ProviderResponse:
+            raise self._exc
+
+    for exc, expected_type in (
+        (LLMConfigurationError("Bad config \x1b[31m\u202e\ud800"), "configuration"),
+        (LLMTimeoutError("Timed out \x9b31m\x1b]0;t\x07\ud800"), "timeout"),
+        (LLMProviderError("HTTP 500 \u2066iso\u2069\ud800"), "provider"),
+        (LLMResponseError("Bad JSON \x00\x1b[31m\ud800"), "response"),
+        (RuntimeError("sk-secret-value-1234567890 \ud800"), "unexpected"),
+    ):
+        outcome = generate_advisory_explanation(
+            risk_result=risk_result,
+            recommendation="do_not_merge_until_build_passes",
+            changed_files=changed_files,
+            diff_stats=stats,
+            execution_result=execution,
+            provider=HostileFailingProvider(exc),
+        )
+        assert outcome.status == "unavailable"
+        assert outcome.error_type == expected_type
+        assert outcome.provider is not None
+        assert outcome.model is not None
+        assert outcome.error is not None
+        encoded = json.dumps(outcome.to_dict(), ensure_ascii=False)
+        encoded.encode("utf-8")
+        for forbidden in ("\x1b", "\x9b", "\x00", "\u202e", "\u2066", "sk-secret-value"):
+            assert forbidden not in encoded
+
+    # Broken provider whose .name raises degrades cleanly without crashing
+    class BrokenMetadataProvider:
+        @property
+        def name(self) -> str:
+            raise RuntimeError("boom")
+
+        @property
+        def model(self) -> str:
+            return "stub-1"
+
+        def complete(self, request: ProviderRequest) -> ProviderResponse:
+            raise AssertionError("should not be called")
+
+    broken = generate_advisory_explanation(
+        risk_result=risk_result,
+        recommendation="normal_review",
+        changed_files=changed_files,
+        diff_stats=stats,
+        provider=BrokenMetadataProvider(),
+    )
+    assert broken.status == "unavailable"
+    assert broken.error_type == "unexpected"
+    assert broken.provider is None
+
+    # Config with unpaired surrogate in model degrades cleanly via configuration error
+    bad_cfg = ProviderConfig(
+        provider="openai",
+        model="gpt-4o\ud800\x1b[31m",
+        api_key="sk-test-key-000000000000",
+    )
+    bad_cfg_result = generate_advisory_explanation(
+        risk_result=risk_result,
+        recommendation="normal_review",
+        changed_files=changed_files,
+        diff_stats=stats,
+        config=bad_cfg,
+    )
+    assert bad_cfg_result.status == "unavailable"
+    assert bad_cfg_result.error_type == "configuration"
+    json.dumps(bad_cfg_result.to_dict(), ensure_ascii=False).encode("utf-8")
