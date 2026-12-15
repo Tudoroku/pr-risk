@@ -2,7 +2,7 @@
 
 `pr-risk` is a Python CLI tool for deterministic PR risk analysis in C++/CMake repositories.
 
-It compares local changes against a base Git reference, collects changed file paths, diff statistics, and selected patch signals from Git, and calculates a deterministic risk score. Reports include changed files, diff statistics, patch signals, the score, the risk level, and the reasons.
+It compares local changes against a base Git reference, collects changed file paths, diff statistics, and selected patch signals from Git, and calculates a deterministic risk score backed by structured evidence. Reports include changed files, diff statistics, patch signals, the score (`score` and `uncapped_score`), the risk level, the recommendation, structured evidence items, and the reasons.
 
 The current version is v0.8.1.
 
@@ -17,6 +17,8 @@ The current version is v0.8.1.
 - Configurable team weights, risk-level thresholds, and source-file score limit.
 - Trusted configuration sources (`--config` / `--config-ref`) independent of the PR checkout.
 - Explicit merge-base comparison mode (`--diff-mode merge-base`, `--head`) alongside local working-tree analysis.
+- Structured deterministic `evidence` items with stable IDs and `uncapped_score` accounting across text, Markdown, and JSON reports.
+- Optional, non-authoritative AI evidence summaries (`--explain`) via an isolated `pr-risk[llm]` extra that degrades gracefully without affecting deterministic scoring or CI status.
 
 ## Current Risk Signals
 
@@ -137,17 +139,25 @@ workdir = "/workspace"
 ## Architecture
 
 - `cli.py`: command-line arguments, orchestration, and output format selection, including JSON rendering.
-- `git_diff.py`: Git diff and changed-file detection.
-- `risk.py`: deterministic risk scoring.
-- `report.py`: terminal report output.
-- `markdown_report.py`: Markdown report rendering.
+- `git_diff.py`, `diff_stats.py`, `patch.py`: Git diff, numstat, and unified patch extraction.
+- `cmake_analysis.py`, `api_change.py`: heuristic CMake and header/API patch signal detection.
+- `risk.py`, `recommendation.py`: deterministic risk scoring, structured `EvidenceItem` generation, and merge/review recommendation policy.
+- `config.py`, `runner.py`, `docker_runner.py`: `.pr-risk.toml` loading/validation and optional local/Docker check execution.
+- `report.py`, `markdown_report.py`: terminal text and Markdown report rendering.
+- `llm_provider.py`, `llm_summary.py`: optional, isolated LLM provider adapter and advisory evidence-summary contract (only imported when `--explain` is passed).
 
 ## Installation
 
-Local development install:
+Local development install (deterministic core):
 
 ```bash
 pip install -e ".[dev]"
+```
+
+Local development install with optional `--explain` LLM support (`httpx`):
+
+```bash
+pip install -e ".[dev,llm]"
 ```
 
 Pinned Git release install:
@@ -168,13 +178,64 @@ python -m pytest
 pr-risk analyze --repo . --base main
 pr-risk analyze --repo . --base origin/main --diff-mode merge-base --config-ref origin/main
 pr-risk analyze --repo . --base main --format json
+pr-risk analyze --repo . --base main --format markdown
+pr-risk analyze --repo . --base main --explain
 pr-risk analyze --repo . --base main --run-checks
 pr-risk analyze --repo . --base main --run-checks --executor local
 pr-risk analyze --repo . --base main --run-checks --executor docker
 pr-risk --version
 ```
 
-By default, analysis uses `--diff-mode working-tree` (`git diff <base>`), reads `.pr-risk.toml` from the repository checkout when present, and does not run local commands. Use `--run-checks` to add configured build/test execution evidence.
+By default, analysis uses `--diff-mode working-tree` (`git diff <base>`), reads `.pr-risk.toml` from the repository checkout when present, does not run local commands, and does not contact any external LLM provider. Use `--run-checks` to add configured build/test execution evidence and `--explain` to append an optional advisory AI evidence summary.
+
+## v0.9.0: Structured Evidence & Optional AI Explanations (`--explain`)
+
+### Structured Deterministic Evidence
+
+Every scoring contribution maps to a deterministic `EvidenceItem` in `evidence`, paired with `uncapped_score` (the exact sum of all `evidence[].points` before capping `score` at `100`):
+
+- **`id` conventions:** Stable per-category prefix plus a zero-padded 3-digit sequence number (`PREFIX-001`, `PREFIX-002`, ...):
+  - `CMAKE-NNN`: CMake file changes, individual CMake patch observations, and CMake patch scoring items.
+  - `API-NNN`: C++ header/API file changes, individual header patch observations, and API patch scoring items.
+  - `SRC-NNN`: C/C++ source implementation file changes.
+  - `DIR-NNN`: Sensitive top-level directory changes (`src/`, `lib/`, `include/`, `cmake/`, `third_party/`, `vendor/`).
+  - `TEST-NNN`: Missing test-file change signal.
+  - `DIFF-NNN`: Large diff churn and many-files-changed thresholds.
+  - `EXEC-NNN`: Configured build/test failure and timeout penalties.
+- **`kind`:** `"scoring"` (contributes `points` to `uncapped_score`) or `"observation"` (`points: 0`, granular patch-level detail referenced from scoring items via `related_ids`).
+- **`confidence`:** `"deterministic"` (file-path, directory, and numstat rules), `"heuristic"` (missing-tests and CMake/API patch signals), or `"execution"` (configured build/test results).
+- **`file`, `old_file`, `old_lines`, `new_lines`:** File-level or hunk-line-level provenance where applicable (`null` / `[]` for PR-wide or multi-file aggregate rules).
+
+### Optional Advisory AI Explanations (`--explain`)
+
+Pass `--explain` to append an advisory summary grounded strictly in the deterministic `evidence` list. AI explanations are **off by default** and require the optional `[llm]` extra (`httpx>=0.27`):
+
+```bash
+pip install -e ".[llm]"
+export PR_RISK_LLM_API_KEY="your-api-key"
+pr-risk analyze --repo . --base origin/main --diff-mode merge-base --explain
+```
+
+Provider configuration uses environment variables:
+
+| Environment variable | Default | Purpose / Validation |
+| --- | --- | --- |
+| `PR_RISK_LLM_API_KEY` | *(unset)* | Primary API key for the configured provider (required for custom endpoints). |
+| `OPENAI_API_KEY` | *(unset)* | Fallback API key used **only** when `PR_RISK_LLM_PROVIDER=openai` and `PR_RISK_LLM_BASE_URL` is the default `https://api.openai.com/v1` endpoint (never forwarded to custom URLs). |
+| `PR_RISK_LLM_PROVIDER` | `openai` | Provider adapter (`openai` OpenAI-compatible Chat Completions). |
+| `PR_RISK_LLM_MODEL` | `gpt-4o-mini` | Non-empty model identifier. |
+| `PR_RISK_LLM_BASE_URL` | `https://api.openai.com/v1` | Endpoint base URL. Must use `https://` (`http://` is allowed only for `localhost`, `127.0.0.1`, or `::1`) and must not contain embedded credentials. |
+| `PR_RISK_LLM_TIMEOUT` | `20` | Total request deadline in seconds (`0 < timeout <= 120`). |
+| `PR_RISK_LLM_MAX_TOKENS` | `600` | Completion token cap (`1`–`2000`). |
+| `PR_RISK_LLM_MAX_INPUT_CHARS` | `12000` | Character budget for the minimized user prompt (`500`–`50000`). |
+
+### Privacy Boundaries & Non-Authoritative Guardrails
+
+- **Minimized outbound payload (only when `--explain` is passed):** `pr-risk` sends only a minimized structured JSON payload wrapped in `<untrusted_pr_evidence>` delimiters containing `score`, `uncapped_score`, `level`, `recommendation`, `diff_stats`, sanitized/truncated `changed_files` (up to `50` entries, `240` chars per text field), prioritized/sanitized `evidence` items (up to `60`, preserving execution and scoring items ahead of observations within `PR_RISK_LLM_MAX_INPUT_CHARS`), truncation counters (`changed_files_truncated`, `evidence_truncated`), and high-level execution status (`run`, `executor`, `build_status`, `test_status`, `test_skip_reason`). Best-effort control-character stripping, delimiter escaping, and common secret-prefix redaction are applied as defense-in-depth.
+- **Never sent to external LLM providers:** Raw repository source code, raw unified Git diffs/patches, captured build/test `stdout`/`stderr`, configured shell command strings (`[commands].build` / `[commands].test`), and local secrets/credentials.
+- **Zero-tool & strict citation contract:** Requests pass no tools or functions to the model. When deterministic `evidence` is present, every claim in `reviewer_focus_areas`, `potential_regression_hypotheses`, and `suggested_tests` must cite valid deterministic `evidence` IDs present in the analyzed payload; unknown or fabricated IDs are always rejected.
+- **Advisory only — never authoritative:** AI summaries are qualitative review aids, not formal verification, not ABI analysis, and never score determinants. Enabling `--explain`, disabling it, or hitting an LLM error never changes `score`, `uncapped_score`, `level`, `recommendation`, `reasons`, `evidence`, or `--ci` exit status.
+- **Graceful degradation:** If `httpx` is not installed, credentials or env settings are missing/invalid, the provider times out or returns HTTP/network errors, or the response fails strict JSON/evidence-ID validation, `pr-risk` still emits the full deterministic report with an explicit `unavailable` advisory notice (`error_type`: `configuration`, `timeout`, `provider`, `response`, or `unexpected`) and exits using only the deterministic CLI/CI rules.
 
 ## v0.8.1: Reliability & Trust
 
@@ -309,7 +370,7 @@ Changed Files
 | Total churn          |   145 |
 | Binary files changed |     0 |
 +----------------------+-------+
-Risk score: 100/100
+Risk score: 100/100 (uncapped: 160)
 Risk level: HIGH
 Recommendation:
 - Require senior review.
@@ -319,8 +380,24 @@ Reasons:
 - Source implementation files changed
 - Production code changed
 - Public API directory changed
-- Large diff: 145 changed lines
 - No test files changed
+- CMake patch signals detected
+- Build/link/package configuration changed
+- API-like header changes detected
+- Large diff: 145 changed lines
+Evidence:
+- [CMAKE-001] (+25, deterministic) Build system files changed (CMakeLists.txt) [CMakeLists.txt]
+- [API-001] (+25, deterministic) Header/API files changed (include/widget.hpp) [include/widget.hpp]
+- [SRC-001] (+5, deterministic) Source implementation files changed (src/widget.cpp) [src/widget.cpp]
+- [DIR-001] (+10, deterministic) Production code changed (src/widget.cpp) [src/widget.cpp]
+- [DIR-002] (+10, deterministic) Public API directory changed (include/widget.hpp) [include/widget.hpp]
+- [TEST-001] (+25, heuristic) No test files changed
+- [CMAKE-002] (observation, heuristic) CMake patch signal: Link dependencies changed (target_link_libraries) [CMakeLists.txt (new:12)]
+- [CMAKE-003] (+15, heuristic) CMake patch signals detected: Link dependencies changed (refs: CMAKE-002)
+- [CMAKE-004] (+20, heuristic) Build/link/package configuration changed: Link dependencies changed (refs: CMAKE-002)
+- [API-002] (observation, heuristic) API-like header change detected in include/widget.hpp (function) [include/widget.hpp (new:18)]
+- [API-003] (+15, heuristic) API-like header changes detected (include/widget.hpp) (refs: API-002)
+- [DIFF-001] (+10, deterministic) Large diff: 145 changed lines
 Patch Signals:
 CMake:
 - Link dependencies changed
@@ -341,24 +418,97 @@ Executor: local
 
 If the build fails or times out, the configured test command is skipped and does not add a test penalty.
 
+With `--explain`, text output appends an `AI Evidence Summary (Advisory):` section containing either the validated evidence-cited summary or an `unavailable (<error_type>)` notice if the provider is not configured or unreachable.
+
 ## JSON Output
 
 ```bash
 pr-risk analyze --repo . --base main --format json
 pr-risk analyze --repo . --base main --format json --run-checks
+pr-risk analyze --repo . --base main --format json --explain
 ```
 
 The JSON output contains:
 
 - `score`: integer risk score from `0` to `100`
+- `uncapped_score`: integer sum of all `evidence[].points` before capping `score` at `100`
 - `level`: `LOW`, `MEDIUM`, or `HIGH`
 - `recommendation`: merge/review recommendation string
 - `changed_files`: changed file paths from Git
 - `diff_stats`: diff statistics object
-- `patch_signals`: heuristic CMake and API-like patch signals
 - `reasons`: deterministic reasons contributing to the score
+- `evidence`: list of structured deterministic `EvidenceItem` objects (`id`, `kind`, `rule`, `category`, `file`, `old_file`, `old_lines`, `new_lines`, `observation`, `points`, `confidence`, `related_ids`)
+- `patch_signals`: heuristic CMake and API-like patch signals
 - `execution`: configured build/test execution evidence
 - `metadata`: resolved Git comparison metadata (`diff_mode`, `base_ref`, `base_sha`, `head_ref`, `head_sha`, `merge_base_sha`) and `config_source` (`kind`, `location`, `commit_sha`)
+- `explanation` *(present only with `--explain`)*: opt-in advisory AI summary object (`status: "ok"` with evidence-cited claims, or `status: "unavailable"` with `error_type` and sanitized `error`)
+
+Each `evidence` entry uses this shape:
+
+```json
+{
+  "id": "CMAKE-004",
+  "kind": "scoring",
+  "rule": "sensitive_cmake_patch_signals",
+  "category": "cmake",
+  "file": null,
+  "old_file": null,
+  "old_lines": [],
+  "new_lines": [],
+  "observation": "Build/link/package configuration changed: Link dependencies changed",
+  "points": 20,
+  "confidence": "heuristic",
+  "related_ids": ["CMAKE-002"]
+}
+```
+
+When `--explain` is passed, `explanation` uses one of two shapes:
+
+```json
+{
+  "explanation": {
+    "status": "ok",
+    "advisory": true,
+    "provider": "openai",
+    "model": "gpt-4o-mini",
+    "executive_summary": "This PR modifies CMake link dependencies and public header declarations without updating tests.",
+    "reviewer_focus_areas": [
+      {
+        "text": "Review the target_link_libraries change in CMakeLists.txt.",
+        "evidence_ids": ["CMAKE-002", "CMAKE-004"]
+      }
+    ],
+    "potential_regression_hypotheses": [
+      {
+        "text": "Hypothesis: downstream targets may fail to link if public header or link dependencies changed incompatibly.",
+        "evidence_ids": ["CMAKE-004", "API-002"]
+      }
+    ],
+    "suggested_tests": [
+      {
+        "text": "Add unit tests covering the updated widget.hpp declarations.",
+        "evidence_ids": ["API-002", "TEST-001"]
+      }
+    ],
+    "referenced_evidence_ids": ["CMAKE-002", "CMAKE-004", "API-002", "TEST-001"]
+  }
+}
+```
+
+If `--explain` cannot complete (for example, missing `httpx`, missing API key, timeout, or invalid LLM JSON), deterministic output is preserved and `explanation` degrades cleanly to (with `provider` and `model` included when resolved before the failure):
+
+```json
+{
+  "explanation": {
+    "status": "unavailable",
+    "advisory": true,
+    "error_type": "configuration",
+    "error": "Missing LLM API key (set PR_RISK_LLM_API_KEY or OPENAI_API_KEY)",
+    "provider": "openai",
+    "model": "gpt-4o-mini"
+  }
+}
+```
 
 Patch signals use this shape:
 
@@ -426,6 +576,7 @@ Example:
 ```json
 {
   "score": 100,
+  "uncapped_score": 160,
   "level": "HIGH",
   "recommendation": "require_senior_review",
   "changed_files": ["CMakeLists.txt", "include/widget.hpp", "src/widget.cpp"],
@@ -436,22 +587,192 @@ Example:
     "total_churn": 145,
     "binary_files_changed": 0
   },
-  "patch_signals": {
-    "cmake": ["Link dependencies changed"],
-    "api": ["API-like header change detected in include/widget.hpp"]
-  },
   "reasons": [
     "Build system files changed",
     "Header/API files changed",
     "Source implementation files changed",
     "Production code changed",
     "Public API directory changed",
-    "Large diff: 145 changed lines",
+    "No test files changed",
     "CMake patch signals detected",
     "Build/link/package configuration changed",
     "API-like header changes detected",
-    "No test files changed"
+    "Large diff: 145 changed lines"
   ],
+  "evidence": [
+    {
+      "id": "CMAKE-001",
+      "kind": "scoring",
+      "rule": "cmake_files_changed",
+      "category": "cmake",
+      "file": "CMakeLists.txt",
+      "old_file": null,
+      "old_lines": [],
+      "new_lines": [],
+      "observation": "Build system files changed (CMakeLists.txt)",
+      "points": 25,
+      "confidence": "deterministic",
+      "related_ids": []
+    },
+    {
+      "id": "API-001",
+      "kind": "scoring",
+      "rule": "header_api_files_changed",
+      "category": "api",
+      "file": "include/widget.hpp",
+      "old_file": null,
+      "old_lines": [],
+      "new_lines": [],
+      "observation": "Header/API files changed (include/widget.hpp)",
+      "points": 25,
+      "confidence": "deterministic",
+      "related_ids": []
+    },
+    {
+      "id": "SRC-001",
+      "kind": "scoring",
+      "rule": "source_files_changed",
+      "category": "source",
+      "file": "src/widget.cpp",
+      "old_file": null,
+      "old_lines": [],
+      "new_lines": [],
+      "observation": "Source implementation files changed (src/widget.cpp)",
+      "points": 5,
+      "confidence": "deterministic",
+      "related_ids": []
+    },
+    {
+      "id": "DIR-001",
+      "kind": "scoring",
+      "rule": "production_directory_changed",
+      "category": "directory",
+      "file": "src/widget.cpp",
+      "old_file": null,
+      "old_lines": [],
+      "new_lines": [],
+      "observation": "Production code changed (src/widget.cpp)",
+      "points": 10,
+      "confidence": "deterministic",
+      "related_ids": []
+    },
+    {
+      "id": "DIR-002",
+      "kind": "scoring",
+      "rule": "public_api_directory_changed",
+      "category": "directory",
+      "file": "include/widget.hpp",
+      "old_file": null,
+      "old_lines": [],
+      "new_lines": [],
+      "observation": "Public API directory changed (include/widget.hpp)",
+      "points": 10,
+      "confidence": "deterministic",
+      "related_ids": []
+    },
+    {
+      "id": "TEST-001",
+      "kind": "scoring",
+      "rule": "missing_tests",
+      "category": "tests",
+      "file": null,
+      "old_file": null,
+      "old_lines": [],
+      "new_lines": [],
+      "observation": "No test files changed",
+      "points": 25,
+      "confidence": "heuristic",
+      "related_ids": []
+    },
+    {
+      "id": "CMAKE-002",
+      "kind": "observation",
+      "rule": "cmake_patch_signal",
+      "category": "cmake",
+      "file": "CMakeLists.txt",
+      "old_file": null,
+      "old_lines": [],
+      "new_lines": [12],
+      "observation": "CMake patch signal: Link dependencies changed (target_link_libraries)",
+      "points": 0,
+      "confidence": "heuristic",
+      "related_ids": []
+    },
+    {
+      "id": "CMAKE-003",
+      "kind": "scoring",
+      "rule": "cmake_patch_signals",
+      "category": "cmake",
+      "file": null,
+      "old_file": null,
+      "old_lines": [],
+      "new_lines": [],
+      "observation": "CMake patch signals detected: Link dependencies changed",
+      "points": 15,
+      "confidence": "heuristic",
+      "related_ids": ["CMAKE-002"]
+    },
+    {
+      "id": "CMAKE-004",
+      "kind": "scoring",
+      "rule": "sensitive_cmake_patch_signals",
+      "category": "cmake",
+      "file": null,
+      "old_file": null,
+      "old_lines": [],
+      "new_lines": [],
+      "observation": "Build/link/package configuration changed: Link dependencies changed",
+      "points": 20,
+      "confidence": "heuristic",
+      "related_ids": ["CMAKE-002"]
+    },
+    {
+      "id": "API-002",
+      "kind": "observation",
+      "rule": "api_patch_signal",
+      "category": "api",
+      "file": "include/widget.hpp",
+      "old_file": null,
+      "old_lines": [],
+      "new_lines": [18],
+      "observation": "API-like header change detected in include/widget.hpp (function)",
+      "points": 0,
+      "confidence": "heuristic",
+      "related_ids": []
+    },
+    {
+      "id": "API-003",
+      "kind": "scoring",
+      "rule": "api_patch_signals",
+      "category": "api",
+      "file": null,
+      "old_file": null,
+      "old_lines": [],
+      "new_lines": [],
+      "observation": "API-like header changes detected (include/widget.hpp)",
+      "points": 15,
+      "confidence": "heuristic",
+      "related_ids": ["API-002"]
+    },
+    {
+      "id": "DIFF-001",
+      "kind": "scoring",
+      "rule": "large_diff",
+      "category": "diff",
+      "file": null,
+      "old_file": null,
+      "old_lines": [],
+      "new_lines": [],
+      "observation": "Large diff: 145 changed lines",
+      "points": 10,
+      "confidence": "deterministic",
+      "related_ids": []
+    }
+  ],
+  "patch_signals": {
+    "cmake": ["Link dependencies changed"],
+    "api": ["API-like header change detected in include/widget.hpp"]
+  },
   "execution": {
     "run": false
   },
@@ -473,11 +794,10 @@ Example:
 
 ## Current Limitations
 
-- Deterministic heuristic analysis only.
+- Deterministic heuristic risk scoring only; optional `--explain` LLM summaries are strictly advisory and never alter scores, levels, recommendations, or CI status.
 - CLI output for local and CI workflows; no GitHub/GitLab App or API integration.
 - No automatic PR/MR comments, OAuth, or webhooks.
 - No hosted dashboard.
-- No LLM summaries.
 - Commands can run locally through the system shell or through Docker when configured.
 - Only trusted repository configs should be run.
 - Docker execution is not perfect security sandboxing.

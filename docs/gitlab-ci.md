@@ -71,11 +71,14 @@ since the branch diverged from the target branch, and `--config-ref` loads
 risk gate. Local analysis continues to default to `--diff-mode working-tree`
 (`git diff BASE`).
 
-The Markdown report is saved as `pr-risk.md` for download. GitLab has no
+The Markdown report is saved as `pr-risk.md` for download and includes the
+deterministic risk score (and `uncapped_score` when capped, starting in
+`v0.9.0`), recommendation, reasons, structured `Evidence` table (starting in
+`v0.9.0`), changed files, diff stats, and patch signals. GitLab has no
 equivalent of GitHub's `GITHUB_STEP_SUMMARY` for these reports: use artifacts
-or job logs. To print Markdown directly in the log, remove `> pr-risk.md`;
-that does not create the file for the artifact. Direct redirection preserves
-the CLI exit status without a pipeline through `tee`.
+or job logs. To print Markdown directly in the log, remove `> pr-risk.md`; that
+does not create the file for the artifact. Direct redirection preserves the CLI
+exit status without a pipeline through `tee`.
 
 ## JSON artifacts and CI thresholds
 
@@ -195,6 +198,51 @@ This is a job fragment, not a complete Docker runner configuration or a trust
 filter. For `--executor local`, commands run in the job environment itself,
 which must contain CMake and the other build/test tools.
 
+## Optional advisory AI evidence summaries (`--explain`)
+
+Starting in `v0.9.0`, to append an optional, non-authoritative
+`AI Evidence Summary (Advisory)` section grounded in deterministic `evidence`
+items, install the `[llm]` extra (`httpx`) and provide `PR_RISK_LLM_API_KEY` as
+a masked CI/CD variable:
+
+```yaml
+before_script:
+  - git --version
+  - >-
+    git fetch origin
+    "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+  - >-
+    python -m pip install
+    "pr-risk[llm] @ git+https://github.com/Tudoroku/pr-risk.git@v0.9.0"
+script:
+  - >-
+    pr-risk analyze --repo .
+    --base "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    --diff-mode merge-base
+    --config-ref "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+    --format markdown --explain > pr-risk.md
+```
+
+Privacy, security, and CI guarantees for `--explain`:
+
+- **Minimized payload only:** `pr-risk` sends only minimized structured evidence
+  metadata (`score`, `uncapped_score`, `level`, `recommendation`, diff stats,
+  sanitized changed file paths, prioritized `evidence` items, and high-level
+  execution status). It never sends raw source files, raw unified diffs, shell
+  command strings, or captured build/test stdout/stderr.
+- **Advisory and CI-invariant:** AI output never alters `score`,
+  `uncapped_score`, `level`, `recommendation`, `evidence`, or `--ci --fail-on`
+  exit codes. Requests pass zero tools and strictly validate cited evidence IDs.
+- **Graceful degradation:** If `httpx` is absent, credentials are missing or
+  unavailable (for example in restricted fork pipelines), or the provider fails
+  or times out, `pr-risk` still writes the full deterministic report with an
+  `unavailable` advisory notice and keeps the deterministic exit status.
+- **Secret hygiene:** Store `PR_RISK_LLM_API_KEY` as a masked CI/CD variable and
+  do not expose it to untrusted fork MRs. `OPENAI_API_KEY` is only used as a
+  fallback for the default `https://api.openai.com/v1` endpoint; custom
+  endpoints require `PR_RISK_LLM_API_KEY` and `https://` (or loopback
+  `http://`).
+
 ## Security and limitations
 
 Security warning: without `--config` or `--config-ref`, `.pr-risk.toml` comes
@@ -217,7 +265,7 @@ Current limitations:
 - No OAuth, webhooks, or hosted service.
 - No automatic Docker image building.
 - No serialization of captured build/test stdout or stderr in reports.
-- No LLM features.
+- Optional `--explain` LLM summaries are strictly advisory and never determine risk scores, recommendations, or CI gate results.
 
 ## Official references
 
