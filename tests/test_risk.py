@@ -1245,3 +1245,85 @@ def test_extreme_threshold_boundaries(medium, high, score, expected_level):
     assert result.score == score
     assert result.level == expected_level
     assert sum(item.points for item in result.evidence) == result.uncapped_score
+
+
+def test_rename_source_edge_cases_non_source_to_source_multiple_and_empty_path():
+    # Non-source -> source rename counts as 1 logical source file with old_file provenance
+    non_src_to_src = calculate_risk(
+        ["docs/draft.txt", "src/new.cpp"],
+        file_changes=[FileChange(status="R", path="src/new.cpp", old_path="docs/draft.txt")],
+    )
+    src_ev = [item for item in non_src_to_src.evidence if item.rule == "source_files_changed"]
+    assert len(src_ev) == 1
+    assert src_ev[0].points == 5
+    assert src_ev[0].file == "src/new.cpp"
+    assert src_ev[0].old_file == "docs/draft.txt"
+    assert src_ev[0].observation == "Source implementation files changed (docs/draft.txt -> src/new.cpp)"
+    assert sum(item.points for item in non_src_to_src.evidence) == non_src_to_src.uncapped_score
+
+    # Multiple renames count once each with file=None, old_file=None
+    multi_rename = calculate_risk(
+        ["src/old1.cpp", "src/new1.cpp", "src/old2.cpp", "src/new2.cpp"],
+        file_changes=[
+            FileChange(status="R", path="src/new1.cpp", old_path="src/old1.cpp"),
+            FileChange(status="R", path="src/new2.cpp", old_path="src/old2.cpp"),
+        ],
+    )
+    multi_ev = [item for item in multi_rename.evidence if item.rule == "source_files_changed"]
+    assert len(multi_ev) == 1
+    assert multi_ev[0].points == 10
+    assert multi_ev[0].file is None
+    assert multi_ev[0].old_file is None
+    assert multi_ev[0].observation == (
+        "Source implementation files changed (2 files: src/old1.cpp -> src/new1.cpp, src/old2.cpp -> src/new2.cpp)"
+    )
+    assert sum(item.points for item in multi_rename.evidence) == multi_rename.uncapped_score
+
+    # Degenerate rename with empty destination path normalizes file=None without trailing arrow
+    missing_new = calculate_risk(
+        ["src/old.cpp"],
+        file_changes=[FileChange(status="R", path="", old_path="src/old.cpp")],
+    )
+    missing_ev = [item for item in missing_new.evidence if item.rule == "source_files_changed"]
+    assert len(missing_ev) == 1
+    assert missing_ev[0].points == 5
+    assert missing_ev[0].file is None
+    assert missing_ev[0].old_file == "src/old.cpp"
+    assert missing_ev[0].observation == "Source implementation files changed (src/old.cpp)"
+    assert sum(item.points for item in missing_new.evidence) == missing_new.uncapped_score
+
+    # Degenerate rename with identical paths sets old_file=None
+    same_path = calculate_risk(
+        ["src/same.cpp"],
+        file_changes=[FileChange(status="R", path="src/same.cpp", old_path="src/same.cpp")],
+    )
+    same_ev = [item for item in same_path.evidence if item.rule == "source_files_changed"]
+    assert len(same_ev) == 1
+    assert same_ev[0].file == "src/same.cpp"
+    assert same_ev[0].old_file is None
+    assert same_ev[0].observation == "Source implementation files changed (src/same.cpp)"
+    assert sum(item.points for item in same_path.evidence) == same_path.uncapped_score
+
+
+def test_copy_status_test_file_waiver_semantics():
+    # Copy into tests/ waives missing_tests
+    copy_to_test = calculate_risk(
+        ["src/widget.cpp", "tests/test_copy.cpp"],
+        file_changes=[
+            FileChange(status="M", path="src/widget.cpp"),
+            FileChange(status="C", path="tests/test_copy.cpp", old_path="src/widget.cpp"),
+        ],
+    )
+    assert "No test files changed" not in copy_to_test.reasons
+    assert sum(item.points for item in copy_to_test.evidence) == copy_to_test.uncapped_score
+
+    # Copy from tests/ to docs/ does not waive missing_tests
+    copy_from_test_to_docs = calculate_risk(
+        ["src/widget.cpp", "docs/notes.md"],
+        file_changes=[
+            FileChange(status="M", path="src/widget.cpp"),
+            FileChange(status="C", path="docs/notes.md", old_path="tests/test_widget.cpp"),
+        ],
+    )
+    assert "No test files changed" in copy_from_test_to_docs.reasons
+    assert sum(item.points for item in copy_from_test_to_docs.evidence) == copy_from_test_to_docs.uncapped_score

@@ -533,3 +533,24 @@ def test_load_analysis_config_include_ci_only_ignores_inactive_execution_errors(
     # Enabling execution still validates [commands]/[execution]/[docker]
     with pytest.raises(ConfigError):
         load_analysis_config_with_source(tmp_path, include_execution=True, include_ci=True)
+
+    # include_ci still rejects invalid [ci].fail_on while ignoring inactive execution settings
+    _write_config(
+        tmp_path,
+        '[execution]\nexecutor = "docker"\n[ci]\nfail_on = "bogus"\n',
+    )
+    with pytest.raises(ConfigError, match="ci.fail_on must be one of: never, medium, high"):
+        load_analysis_config_with_source(tmp_path, include_execution=False, include_ci=True)
+
+    # Explicit config_path also isolates [ci].fail_on from inactive execution settings
+    external_cfg = tmp_path / "trusted.toml"
+    external_cfg.write_text(
+        '[execution]\nexecutor = "docker"\n[commands]\nbuild = 42\n[ci]\nfail_on = "high"\n',
+        encoding="utf-8",
+    )
+    ext_policy, ext_exec_cfg, ext_source = load_analysis_config_with_source(
+        tmp_path, include_execution=False, include_ci=True, config_path=external_cfg
+    )
+    assert ext_policy == RiskPolicy()
+    assert ext_exec_cfg is not None and ext_exec_cfg.ci_fail_on == "high"
+    assert ext_source == ConfigSource(kind="file", location=str(external_cfg))

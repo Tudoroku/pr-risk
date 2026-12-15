@@ -2565,3 +2565,47 @@ def test_analyze_end_to_end_docs_cmake_and_docs_execution_failure_and_copy_recor
     copy_payload = json.loads(capsys.readouterr().out)
     assert copy_payload["patch_signals"]["api"] == []
     assert copy_payload["uncapped_score"] == sum(e["points"] for e in copy_payload["evidence"])
+
+
+def test_analyze_ci_without_run_checks_validates_ci_section_and_supports_config_sources(
+    monkeypatch, tmp_path, capsys
+):
+    _stub_analyze_pipeline(monkeypatch, RiskResult(55, "MEDIUM", ["reason"]))
+
+    # Invalid [ci].fail_on still fails cleanly under --ci without --fail-on
+    (tmp_path / ".pr-risk.toml").write_text(
+        '[execution]\nexecutor = "docker"\n[ci]\nfail_on = "invalid"\n',
+        encoding="utf-8",
+    )
+    exit_code = cli.app(["analyze", "--repo", str(tmp_path), "--base", "main", "--ci"])
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert captured.out == ""
+    assert "ci.fail_on must be one of: never, medium, high" in captured.err
+
+    # --config with valid [ci].fail_on and inactive broken execution config applies CI threshold
+    trusted_cfg = tmp_path / "trusted.toml"
+    trusted_cfg.write_text(
+        '[execution]\nexecutor = "docker"\ntimeout_seconds = "bad"\n[ci]\nfail_on = "medium"\n',
+        encoding="utf-8",
+    )
+    exit_code2 = cli.app(
+        [
+            "analyze",
+            "--repo",
+            str(tmp_path),
+            "--base",
+            "main",
+            "--config",
+            str(trusted_cfg),
+            "--ci",
+            "--format",
+            "json",
+        ]
+    )
+    captured2 = capsys.readouterr()
+    assert exit_code2 == 1
+    assert captured2.err == ""
+    payload = json.loads(captured2.out)
+    assert payload["level"] == "MEDIUM"
+    assert payload["execution"] == {"run": False}

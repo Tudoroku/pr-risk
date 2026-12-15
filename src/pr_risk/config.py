@@ -42,11 +42,11 @@ def load_policy(repo_path: Path) -> RiskPolicy:
 
 
 def load_analysis_config(
-    repo_path: Path, *, include_execution: bool
+    repo_path: Path, *, include_execution: bool, include_ci: bool = False
 ) -> tuple[RiskPolicy, ExecutionConfig | None]:
-    """Validate the policy and any active execution settings from one TOML read."""
+    """Validate the policy and any active execution or CI settings from one TOML read."""
     policy, execution_config, _source = load_analysis_config_with_source(
-        repo_path, include_execution=include_execution
+        repo_path, include_execution=include_execution, include_ci=include_ci
     )
     return policy, execution_config
 

@@ -224,7 +224,7 @@ def calculate_risk(
         reasons.append("Source implementation files changed")
         source_file, source_old_file = source_entries[0] if len(source_entries) == 1 else (None, None)
         source_labels = [
-            f"{old} -> {new}" if old and old != new else new
+            f"{old} -> {new}" if old and new and old != new else (new or old or "")
             for new, old in source_entries
         ]
         evidence.add(
@@ -515,16 +515,22 @@ def _is_test_file(path: str) -> bool:
 def _source_file_entries(
     changed_files: list[str],
     file_changes: list[FileChange] | None,
-) -> list[tuple[str, str | None]]:
+) -> list[tuple[str | None, str | None]]:
     if file_changes is None:
         return [(path, None) for path in changed_files if _is_source_file(path)]
 
-    entries: list[tuple[str, str | None]] = []
+    entries: list[tuple[str | None, str | None]] = []
     for change in file_changes:
         if change.status == "R":
             old_is_source = change.old_path is not None and _is_source_file(change.old_path)
             if _is_source_file(change.path) or old_is_source:
-                entries.append((change.path, change.old_path))
+                new_path = change.path or None
+                old_path = (
+                    change.old_path
+                    if change.old_path and change.old_path != new_path
+                    else None
+                )
+                entries.append((new_path, old_path))
         elif _is_source_file(change.path):
             entries.append((change.path, None))
     return entries
