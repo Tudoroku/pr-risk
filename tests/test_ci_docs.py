@@ -125,7 +125,7 @@ def _extract_pr_risk_commands(block: str) -> list[list[str]]:
         # Replace shell/GitHub/GitLab variable placeholders with safe literals.
         cleaned = re.sub(r"\$\{\{[^}]+\}\}", "main", cleaned)
         cleaned = re.sub(r"\$[A-Za-z_][A-Za-z0-9_]*", "origin/main", cleaned)
-        tokens = shlex.split(cleaned)
+        tokens = shlex.split(cleaned, comments=True)
         if tokens and tokens[0] == "pr-risk":
             commands.append(tokens[1:])
     return commands
