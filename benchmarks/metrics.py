@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
+from fractions import Fraction
 import math
 from typing import Any, Mapping, Sequence
 
@@ -273,7 +274,7 @@ def ranking_metrics(
                 "boundary_tie_group_size": 0,
             }
         else:
-            k_budget = max(1, math.ceil(pct * n))
+            k_budget = max(1, math.ceil(Fraction(str(pct)) * n))
             entry = {
                 "budget_fraction": pct,
                 **precision_recall_at_k(y_true, scores, k_budget),
@@ -613,6 +614,10 @@ def saturation_diagnostics(
     if not (len(capped_scores) == len(uncapped_scores) == len(y_true)):
         raise ValueError("capped_scores, uncapped_scores, and y_true must have equal length")
 
+    for label in y_true:
+        if label not in (0, 1):
+            raise ValueError(f"Binary label must be 0 or 1, got {label!r}")
+
     pos_capped = [s for s, y in zip(capped_scores, y_true) if y == 1]
     pos_uncapped = [u for u, y in zip(uncapped_scores, y_true) if y == 1]
     neg_capped = [s for s, y in zip(capped_scores, y_true) if y == 0]
@@ -644,6 +649,10 @@ def per_rule_diagnostics(
 
     if n == 0:
         return []
+
+    for label in y_true:
+        if label not in (0, 1):
+            raise ValueError(f"Binary label must be 0 or 1, got {label!r}")
 
     total_pos = sum(1 for y in y_true if y == 1)
     total_neg = sum(1 for y in y_true if y == 0)
@@ -753,10 +762,11 @@ def evaluate_binary_target(
     pr_med_plus_pred = [1 if lvl.upper() in {"MEDIUM", "HIGH"} else 0 for lvl in pr_risk_levels]
     pr_high_pred = [1 if lvl.upper() == "HIGH" else 0 for lvl in pr_risk_levels]
 
-    pr_thresholds_block = {
-        "medium_plus": binary_classification_metrics(y_true, pr_med_plus_pred),
-        "high": binary_classification_metrics(y_true, pr_high_pred),
-    }
+    def _pr_thresholds_block() -> dict[str, Any]:
+        return {
+            "medium_plus": binary_classification_metrics(y_true, pr_med_plus_pred),
+            "high": binary_classification_metrics(y_true, pr_high_pred),
+        }
 
     if churn_thresholds is not None:
         churn_threshold_block: dict[str, Any] | None = {
@@ -796,13 +806,13 @@ def evaluate_binary_target(
                 "ranking": ranking_metrics(
                     y_true, pr_risk_scores, top_ks=top_ks, top_pcts=top_pcts
                 ),
-                "thresholds": pr_thresholds_block,
+                "thresholds": _pr_thresholds_block(),
             },
             "pr_risk_uncapped_score": {
                 "ranking": ranking_metrics(
                     y_true, pr_risk_uncapped_scores, top_ks=top_ks, top_pcts=top_pcts
                 ),
-                "thresholds": pr_thresholds_block,
+                "thresholds": _pr_thresholds_block(),
             },
             "diff_churn_baseline": {
                 "ranking": ranking_metrics(

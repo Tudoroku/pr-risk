@@ -923,3 +923,432 @@ def test_end_to_end_cli_on_synthetic_git_repo_and_offline_replay(tmp_path: Path)
     # Strict partition isolation: only calibration entries saved!
     assert {p["entry_id"] for p in cfg_saved["predictions"]} == {"acme-demo-pr-1", "acme-demo-pr-2"}
     assert cfg_saved["predictions"][0]["config_source"]["kind"] == "file"
+    assert cfg_saved["config_path"] == str(custom_cfg)
+
+    # Replaying predictions saved with --config preserves config_path metadata!
+    replayed_cfg_json = tmp_path / "replayed-cfg-report.json"
+    replayed_cfg_thresh = tmp_path / "replayed-cfg-thresh.json"
+    rc_replay_cfg = ev.main(
+        [
+            "--dataset",
+            str(manifest_path),
+            "--partition",
+            "calibration",
+            "--predictions-input",
+            str(cfg_preds),
+            "--format",
+            "json",
+            "--output",
+            str(replayed_cfg_json),
+            "--save-baseline-thresholds",
+            str(replayed_cfg_thresh),
+        ]
+    )
+    assert rc_replay_cfg == 0
+    replayed_cfg_report = json.loads(replayed_cfg_json.read_text(encoding="utf-8"))
+    assert replayed_cfg_report["config_path"] == str(custom_cfg)
+    saved_thresh_payload = json.loads(replayed_cfg_thresh.read_text(encoding="utf-8"))
+    assert saved_thresh_payload["config_path"] == str(custom_cfg)
+    assert saved_thresh_payload["dataset_path"] == str(manifest_path)
+    assert "pr_risk_version" in saved_thresh_payload
+
+
+# ---------------------------------------------------------------------------
+# 5. Additional edge-case, bare-clone/PR-ref, and error-path tests
+# ---------------------------------------------------------------------------
+
+
+def test_metric_additional_edge_cases() -> None:
+    # Tie group ending EXACTLY at rank k -> boundary_tie_split=False
+    exact_tie = bm.precision_recall_at_k([1, 0, 1, 0], [100, 100, 50, 10], k=2)
+    assert exact_tie["boundary_tie_split"] is False
+    assert exact_tie["boundary_tie_group_size"] == 2
+    assert exact_tie["precision"] == pytest.approx(0.5)
+    assert exact_tie["recall"] == pytest.approx(0.5)
+
+    # Exact decimal budget fraction: 0.14 * 100 = 14 (no float overshoot to 15!)
+    y100 = [1] * 10 + [0] * 90
+    s100 = list(range(100, 0, -1))
+    rm100 = bm.ranking_metrics(y100, s100, top_ks=(5,), top_pcts=(0.14,))
+    assert rm100["at_budget_pct"]["14%"]["effective_k"] == 14
+
+    # Baseline threshold fitting with tied values and 100% alert budget
+    t_tied = bm.fit_baseline_thresholds(
+        "files_changed", [1, 2, 2, 2, 5], ["LOW", "LOW", "MEDIUM", "MEDIUM", "HIGH"]
+    )
+    assert t_tied.medium_plus_threshold is not None
+    assert t_tied.high_threshold == 5
+    assert t_tied.high_threshold >= t_tied.medium_plus_threshold
+
+    t_all = bm.fit_baseline_thresholds("total_churn", [5, 10, 20], ["HIGH", "HIGH", "HIGH"])
+    assert t_all.medium_plus_threshold == 0
+    assert t_all.high_threshold == 0
+    assert t_all.achieved_high_rate == pytest.approx(1.0)
+
+    # Per-rule diagnostics: zero-point scoring items & duplicate rule items per PR
+    ev_lists = [
+        [
+            {"kind": "scoring", "rule": "zero_weight_rule", "category": "cmake", "points": 0},
+            {"kind": "scoring", "rule": "dup_rule", "category": "api", "points": 10},
+            {"kind": "scoring", "rule": "dup_rule", "category": "api", "points": 15},
+        ],
+        [
+            {"kind": "scoring", "rule": "dup_rule", "category": "api", "points": 20},
+        ],
+    ]
+    rule_map = {
+        r["rule"]: r for r in bm.per_rule_diagnostics(ev_lists, ["HIGH", "LOW"], [0, 1])
+    }
+    # zero_weight_rule triggered on FP-HIGH PR but contributed 0 points -> fp_high_count=0
+    assert rule_map["zero_weight_rule"]["triggered_count"] == 1
+    assert rule_map["zero_weight_rule"]["false_positive_high_count"] == 0
+    # dup_rule appeared twice on PR 0, once on PR 1 -> triggered_count=2, total_points=45
+    assert rule_map["dup_rule"]["triggered_count"] == 2
+    assert rule_map["dup_rule"]["total_points"] == 45
+    assert rule_map["dup_rule"]["false_positive_high_count"] == 1
+
+    # Invalid binary labels rejected in saturation and per-rule diagnostics
+    with pytest.raises(ValueError):
+        bm.saturation_diagnostics([50], [50], [2])
+    with pytest.raises(ValueError):
+        bm.per_rule_diagnostics([[]], ["LOW"], [-1])
+
+    # Ordinal confusion matrix with absent true class receiving false-positive predictions
+    ord_absent = bm.ordinal_confusion_metrics(["low", "medium"], ["high", "medium"])
+    assert ord_absent["per_class"]["high"]["support"] == 0
+    assert ord_absent["per_class"]["high"]["predicted"] == 1
+    assert ord_absent["per_class"]["high"]["precision"] == pytest.approx(0.0)
+    assert ord_absent["per_class"]["high"]["recall"] is None
+    assert ord_absent["per_class"]["high"]["f1"] is None
+
+    # Mutable dict isolation between pr_risk_score and pr_risk_uncapped_score thresholds
+    bt = bm.evaluate_binary_target(
+        y_true=[1, 0],
+        pr_risk_scores=[80, 10],
+        pr_risk_uncapped_scores=[80, 10],
+        pr_risk_levels=["HIGH", "LOW"],
+        diff_churn_values=[100, 5],
+        files_changed_values=[3, 1],
+        evidence_lists=[[], []],
+        churn_thresholds=None,
+        files_thresholds=None,
+    )
+    assert bt["models"]["pr_risk_score"]["thresholds"] is not bt["models"]["pr_risk_uncapped_score"]["thresholds"]
+
+
+def test_bare_clone_and_pr_ref_fetch_in_repo_cache(tmp_path: Path) -> None:
+    origin = tmp_path / "origin-repo"
+    base_sha = _init_git_repo(origin)
+
+    # Create a detached PR commit reachable ONLY through refs/pull/42/head (simulating squash-merged PR)
+    _git(origin, "checkout", "-b", "temp-pr", base_sha)
+    pr_head = _commit_files(
+        origin,
+        {
+            "include/demo/api.hpp": "#pragma once\nnamespace demo { int compute(int x, int y); }\n",
+        },
+        "Detached PR head commit",
+    )
+    _git(origin, "update-ref", "refs/pull/42/head", pr_head)
+    _git(origin, "checkout", "main")
+    _git(origin, "branch", "-D", "temp-pr")
+
+    entry = _make_entry(
+        entry_id="acme-origin-pr-42",
+        repo="acme/origin",
+        pr_number=42,
+        partition="calibration",
+        stratum="chronological_window",
+        has_regression=False,
+        reviewer_level="medium",
+        base_sha=base_sha,
+        merge_base_sha=base_sha,
+        head_sha=pr_head,
+    )
+    entry["repo_url"] = str(origin)
+
+    cache_dir = tmp_path / "cache"
+    cache = ev.RepoCache(cache_dir, offline=False)
+    bare_path = cache.ensure_repository("acme/origin", str(origin), [entry])
+    assert bare_path.is_dir()
+    assert bare_path.name == "acme__origin.git"
+
+    pred = ev.analyze_entry_with_pr_risk(entry, bare_path)
+    assert pred.entry_id == "acme-origin-pr-42"
+    assert pred.merge_base_sha == base_sha
+    assert pred.head_sha == pr_head
+    assert pred.files_changed == 1
+    assert pred.score > 0
+    assert pred.config_source is not None
+    assert pred.config_source["kind"] == "default"
+
+
+def test_held_out_without_external_thresholds_validates_cal_shas_and_hides_cal() -> None:
+    entries = [
+        _make_entry(
+            entry_id="c1", pr_number=1, partition="calibration", stratum="chronological_window",
+            has_regression=False, reviewer_level="low",
+        ),
+        _make_entry(
+            entry_id="c2", pr_number=2, partition="calibration", stratum="outcome_enriched",
+            has_regression=True, reviewer_level="high",
+        ),
+        _make_entry(
+            entry_id="h1", pr_number=3, partition="held_out", stratum="chronological_window",
+            has_regression=False, reviewer_level="low",
+        ),
+        _make_entry(
+            entry_id="h2", pr_number=4, partition="held_out", stratum="outcome_enriched",
+            has_regression=True, reviewer_level="high",
+        ),
+    ]
+    manifest = _make_manifest(entries)
+    preds = {
+        "c1": _make_prediction(entries[0], score=10, total_churn=10, files_changed=1),
+        "c2": _make_prediction(entries[1], score=80, total_churn=100, files_changed=4),
+        "h1": _make_prediction(entries[2], score=20, total_churn=20, files_changed=1),
+        "h2": _make_prediction(entries[3], score=90, total_churn=250, files_changed=6),
+    }
+
+    report, scoped_preds, thresholds = ev.run_evaluation(
+        manifest, partition="held_out", predictions=preds
+    )
+    assert report["evaluated_partitions"] == ["held_out"]
+    assert list(report["partitions"].keys()) == ["held_out"]
+    assert set(scoped_preds.keys()) == {"h1", "h2"}
+    assert thresholds is not None
+    assert thresholds["diff_churn_baseline"].high_threshold == 100
+
+    # Stale SHA in calibration prediction MUST fail validation before threshold fitting!
+    bad_cal = dict(preds)
+    bad_cal["c1"] = ev.EntryPrediction.from_dict({**preds["c1"].to_dict(), "head_sha": _make_sha(9999)})
+    with pytest.raises(ev.BenchmarkError, match="Prediction SHA mismatch for c1"):
+        ev.run_evaluation(manifest, partition="held_out", predictions=bad_cal)
+
+    # Missing calibration predictions gives helpful --baseline-thresholds hint
+    ho_only_preds = {"h1": preds["h1"], "h2": preds["h2"]}
+    with pytest.raises(ev.BenchmarkError, match="--baseline-thresholds"):
+        ev.run_evaluation(manifest, partition="held_out", predictions=ho_only_preds)
+
+
+def test_mapped_repo_rejects_unexpected_checkout_config_under_default_policy(tmp_path: Path) -> None:
+    repo = tmp_path / "dirty-policy-repo"
+    base_sha = _init_git_repo(repo)
+    _git(repo, "checkout", "-b", "pr-1", base_sha)
+    head_sha = _commit_files(
+        repo,
+        {"src/core.cpp": "#include \"demo/api.hpp\"\nnamespace demo { int compute(int x) { return x + 9; } }\n"},
+        "Modify core.cpp",
+    )
+    # Place an untracked .pr-risk.toml in the checkout working tree
+    (repo / ".pr-risk.toml").write_text("[policy.thresholds]\nmedium = 10\nhigh = 20\n", encoding="utf-8")
+
+    entry = _make_entry(
+        entry_id="acme-dirty-pr-1",
+        repo="acme/dirty",
+        pr_number=1,
+        base_sha=base_sha,
+        merge_base_sha=base_sha,
+        head_sha=head_sha,
+    )
+
+    with pytest.raises(ev.BenchmarkError, match="expected default pr-risk policy"):
+        ev.analyze_entry_with_pr_risk(entry, repo, config_path=None)
+
+    # Explicit --config succeeds cleanly
+    explicit_cfg = tmp_path / "explicit.pr-risk.toml"
+    explicit_cfg.write_text("[policy.thresholds]\nmedium = 40\nhigh = 70\n", encoding="utf-8")
+    pred = ev.analyze_entry_with_pr_risk(entry, repo, config_path=explicit_cfg)
+    assert pred.config_source is not None
+    assert pred.config_source["kind"] == "file"
+
+
+def test_cli_error_paths_and_markdown_tie_split_disclosure(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 1. Missing dataset returns exit code 1 cleanly
+    assert ev.main(["--dataset", str(tmp_path / "nonexistent.json")]) == 1
+    assert "Dataset manifest not found" in capsys.readouterr().err
+
+    # Prepare minimal valid manifest with 6 saturated entries to trigger tie split in Markdown
+    entries = [
+        _make_entry(
+            entry_id=f"c-{i}",
+            pr_number=i,
+            merged_at=f"2022-0{i}-01T00:00:00Z",
+            partition="calibration",
+            stratum="chronological_window" if i <= 4 else "outcome_enriched",
+            has_regression=(i >= 4),
+            reviewer_level="high" if i >= 4 else "low",
+        )
+        for i in range(1, 7)
+    ]
+    manifest = _make_manifest(entries)
+    manifest_path = tmp_path / "m.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    # 2. --offline with missing cached clone returns 1
+    assert (
+        ev.main(
+            [
+                "--dataset",
+                str(manifest_path),
+                "--repo-cache",
+                str(tmp_path / "empty-cache"),
+                "--offline",
+            ]
+        )
+        == 1
+    )
+    assert "Offline mode enabled" in capsys.readouterr().err
+
+    # 3. Invalid --repo-map returns 1
+    assert ev.main(["--dataset", str(manifest_path), "--repo-map", "not-a-valid-map"]) == 1
+    assert "Invalid --repo-map" in capsys.readouterr().err
+
+    # 4. Missing --config fails fast before repo prep
+    assert (
+        ev.main(
+            [
+                "--dataset",
+                str(manifest_path),
+                "--config",
+                str(tmp_path / "missing.toml"),
+                "--offline",
+            ]
+        )
+        == 1
+    )
+    assert "Policy config file not found" in capsys.readouterr().err
+
+    # 5. Combining --predictions-input and --config returns 1
+    preds_path = tmp_path / "preds.json"
+    preds = {
+        e["id"]: _make_prediction(e, score=100, uncapped_score=120, total_churn=50, files_changed=2)
+        for e in entries
+    }
+    ev.save_predictions_file(preds_path, preds, partition_scope="calibration", dataset_path=str(manifest_path))
+    real_cfg = tmp_path / "real.toml"
+    real_cfg.write_text("[policy.thresholds]\nmedium = 40\nhigh = 70\n", encoding="utf-8")
+    assert (
+        ev.main(
+            [
+                "--dataset",
+                str(manifest_path),
+                "--predictions-input",
+                str(preds_path),
+                "--config",
+                str(real_cfg),
+            ]
+        )
+        == 1
+    )
+    assert "Cannot combine --config with pre-computed predictions" in capsys.readouterr().err
+
+    # 6. Malformed / duplicate / invalid-level predictions files return 1 cleanly
+    dup_preds = tmp_path / "dup-preds.json"
+    first = preds["c-1"].to_dict()
+    dup_preds.write_text(json.dumps({"predictions": [first, first]}), encoding="utf-8")
+    assert ev.main(["--dataset", str(manifest_path), "--predictions-input", str(dup_preds)]) == 1
+    assert "Duplicate entry_id" in capsys.readouterr().err
+
+    bad_level_preds = tmp_path / "bad-level.json"
+    bad_item = {**first, "level": "CRITICAL"}
+    bad_level_preds.write_text(json.dumps({"predictions": [bad_item]}), encoding="utf-8")
+    assert ev.main(["--dataset", str(manifest_path), "--predictions-input", str(bad_level_preds)]) == 1
+    assert "Invalid pr-risk level" in capsys.readouterr().err
+
+    # 7. Non-monotonic and wrong-feature baseline thresholds rejected cleanly
+    bad_mono_thresh = tmp_path / "bad-mono.json"
+    bad_mono_thresh.write_text(
+        json.dumps(
+            {
+                "baseline_thresholds": {
+                    "diff_churn_baseline": {
+                        "feature": "total_churn",
+                        "source_partition": "calibration",
+                        "medium_plus_threshold": 100,
+                        "high_threshold": 50,
+                        "calibration_size": 6,
+                    },
+                    "files_changed_baseline": {
+                        "feature": "files_changed",
+                        "source_partition": "calibration",
+                        "medium_plus_threshold": 2,
+                        "high_threshold": 5,
+                        "calibration_size": 6,
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ev.BenchmarkError, match="violates monotonicity"):
+        ev.load_baseline_thresholds_file(bad_mono_thresh)
+
+    bad_feat_thresh = tmp_path / "bad-feat.json"
+    bad_feat_thresh.write_text(
+        json.dumps(
+            {
+                "baseline_thresholds": {
+                    "diff_churn_baseline": {
+                        "feature": "wrong_feature",
+                        "source_partition": "calibration",
+                        "medium_plus_threshold": 10,
+                        "high_threshold": 20,
+                        "calibration_size": 6,
+                    },
+                    "files_changed_baseline": {
+                        "feature": "files_changed",
+                        "source_partition": "calibration",
+                        "medium_plus_threshold": 2,
+                        "high_threshold": 5,
+                        "calibration_size": 6,
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ev.BenchmarkError, match="must use feature 'total_churn'"):
+        ev.load_baseline_thresholds_file(bad_feat_thresh)
+
+    # 8. Manifest rejects repo_url starting with '-' and conflicting repo_urls, and bad merged_at
+    dash_url = _make_entry(entry_id="d1", pr_number=1)
+    dash_url["repo_url"] = "--upload-pack=evil"
+    with pytest.raises(ev.BenchmarkError, match="must not start with '-'"):
+        ev.validate_manifest(_make_manifest([dash_url]))
+
+    u1 = _make_entry(entry_id="u1", pr_number=1, repo="acme/same")
+    u2 = _make_entry(entry_id="u2", pr_number=2, repo="acme/same")
+    u2["repo_url"] = "https://github.com/acme/other"
+    with pytest.raises(ev.BenchmarkError, match="conflicting repo_url"):
+        ev.validate_manifest(_make_manifest([u1, u2]))
+
+    bad_ts = _make_entry(entry_id="t1", pr_number=1, merged_at="2023-01-01T00:00:00+02:00")
+    bad_ts2 = _make_entry(entry_id="t2", pr_number=2, merged_at="2023-02-01T00:00:00Z", partition="held_out")
+    with pytest.raises(ev.BenchmarkError, match="invalid UTC ISO-8601"):
+        ev.validate_manifest(_make_manifest([bad_ts, bad_ts2]), verify_partition_rule=True)
+
+    # 9. Markdown report flags boundary tie splits with '*' and footnote (and clamped-k note)
+    md_out = tmp_path / "tied.md"
+    rc = ev.main(
+        [
+            "--dataset",
+            str(manifest_path),
+            "--partition",
+            "calibration",
+            "--predictions-input",
+            str(preds_path),
+            "--format",
+            "markdown",
+            "--output",
+            str(md_out),
+        ]
+    )
+    assert rc == 0
+    md_text = md_out.read_text(encoding="utf-8")
+    assert "*" in md_text
+    assert "Boundary tie split:" in md_text
+    assert "effective_k = n" in md_text
+

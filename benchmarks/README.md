@@ -20,18 +20,18 @@ python benchmarks/evaluate.py --dataset benchmarks/dataset.json --partition all 
 python benchmarks/evaluate.py --dataset benchmarks/dataset.json --partition calibration --verify-partition-rule --save-baseline-thresholds calibration-thresholds.json --save-predictions calibration-predictions.json
 ```
 
-To test a candidate `.pr-risk.toml` policy strictly on `calibration`:
+To test a candidate `.pr-risk.toml` policy strictly on `calibration` and freeze matching baseline alert-budget thresholds for that candidate policy:
 
 ```bash
-python benchmarks/evaluate.py --dataset benchmarks/dataset.json --partition calibration --config candidate.pr-risk.toml
+python benchmarks/evaluate.py --dataset benchmarks/dataset.json --partition calibration --verify-partition-rule --config frozen-candidate.pr-risk.toml --save-baseline-thresholds frozen-calibration-thresholds.json
 ```
 
 ### 3. Held-Out Evaluation Using Frozen Calibration Baseline Thresholds
 
-After freezing candidate defaults on `calibration`, evaluate `held_out` once using the calibration-derived baseline thresholds:
+After freezing candidate defaults on `calibration`, evaluate `held_out` once using the **same** policy config and the matching calibration-derived baseline thresholds saved in Step 2:
 
 ```bash
-python benchmarks/evaluate.py --dataset benchmarks/dataset.json --partition held_out --baseline-thresholds calibration-thresholds.json --config frozen-candidate.pr-risk.toml
+python benchmarks/evaluate.py --dataset benchmarks/dataset.json --partition held_out --verify-partition-rule --config frozen-candidate.pr-risk.toml --baseline-thresholds frozen-calibration-thresholds.json
 ```
 
 ### 4. Offline & Local-Repository Execution

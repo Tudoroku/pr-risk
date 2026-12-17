@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime
 import importlib.metadata
 import json
 import math
@@ -41,7 +42,13 @@ DEFAULT_DATASET_PATH = REPO_ROOT / "benchmarks" / "dataset.json"
 DEFAULT_REPO_CACHE_DIR = Path.home() / ".cache" / "pr-risk-benchmarks" / "repos"
 
 HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
+ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 REPO_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+VALID_PR_RISK_LEVELS = frozenset({"LOW", "MEDIUM", "HIGH"})
+EXPECTED_BASELINE_FEATURES = {
+    "diff_churn_baseline": "total_churn",
+    "files_changed_baseline": "files_changed",
+}
 
 VALID_PARTITIONS = frozenset({"calibration", "held_out"})
 VALID_PARTITION_CHOICES = ("calibration", "held_out", "all")
@@ -260,6 +267,7 @@ def validate_manifest(
 
     seen_ids: set[str] = set()
     seen_repo_prs: set[tuple[str, int]] = set()
+    seen_repo_urls: dict[str, str] = {}
 
     for index, entry in enumerate(entries):
         if not isinstance(entry, Mapping):
@@ -287,6 +295,16 @@ def validate_manifest(
         repo_url = entry.get("repo_url")
         if not isinstance(repo_url, str) or not repo_url.strip():
             raise BenchmarkError(f"{entry_id}: missing non-empty 'repo_url'")
+        if repo_url.lstrip().startswith("-"):
+            raise BenchmarkError(f"{entry_id}: repo_url must not start with '-': {repo_url!r}")
+        previous_url = seen_repo_urls.get(repo)
+        if previous_url is None:
+            seen_repo_urls[repo] = repo_url
+        elif previous_url != repo_url:
+            raise BenchmarkError(
+                f"{entry_id}: conflicting repo_url for {repo!r}: "
+                f"{repo_url!r} != {previous_url!r}"
+            )
 
         for sha_field in ("base_sha", "head_sha", "merge_base_sha"):
             sha = entry.get(sha_field)
@@ -335,24 +353,35 @@ def validate_manifest(
         validate_partition_rule(entries)
 
 
+def _parse_utc_timestamp(value: Any, *, entry_id: str) -> datetime:
+    if not isinstance(value, str) or not ISO_UTC_RE.match(value):
+        raise BenchmarkError(
+            f"{entry_id}: invalid UTC ISO-8601 'merged_at' timestamp: {value!r}"
+        )
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise BenchmarkError(
+            f"{entry_id}: invalid UTC ISO-8601 'merged_at' timestamp: {value!r}"
+        ) from exc
+
+
 def validate_partition_rule(entries: Sequence[Mapping[str, Any]]) -> None:
     """Verify the deterministic 60/40 chronological partition rule per (repo, stratum)."""
-    groups: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
+    groups: dict[tuple[str, str], list[tuple[datetime, int, Mapping[str, Any]]]] = {}
     for entry in entries:
-        if "merged_at" not in entry or not isinstance(entry["merged_at"], str):
-            raise BenchmarkError(
-                f"{entry['id']}: missing 'merged_at' required for partition-rule verification"
-            )
+        entry_id = str(entry["id"])
+        merged_dt = _parse_utc_timestamp(entry.get("merged_at"), entry_id=entry_id)
         key = (str(entry["repository"]), str(entry["sampling_stratum"]))
-        groups.setdefault(key, []).append(entry)
+        groups.setdefault(key, []).append((merged_dt, int(entry["pr_number"]), entry))
 
     for key, group_entries in groups.items():
-        ordered = sorted(group_entries, key=lambda e: (str(e["merged_at"]), int(e["pr_number"])))
+        ordered = sorted(group_entries, key=lambda item: (item[0], item[1]))
         n = len(ordered)
         cutoff = math.floor(0.60 * n)
         if n < 2 or not (1 <= cutoff < n):
             raise BenchmarkError(f"Group {key} too small for deterministic 60/40 split (n={n})")
-        for idx, entry in enumerate(ordered):
+        for idx, (_merged_dt, _pr_num, entry) in enumerate(ordered):
             expected = "calibration" if idx < cutoff else "held_out"
             actual = entry["partition"]
             if actual != expected:
@@ -384,13 +413,16 @@ def _run_git(args: Sequence[str], *, cwd: Path | None = None) -> subprocess.Comp
 
 
 def _has_commit(repo_path: Path, sha: str) -> bool:
-    result = subprocess.run(
-        ["git", "-C", str(repo_path), "cat-file", "-e", f"{sha}^{{commit}}"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(repo_path), "cat-file", "-e", f"{sha}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except FileNotFoundError as exc:
+        raise BenchmarkError("git executable was not found on PATH") from exc
     return result.returncode == 0
 
 
@@ -436,7 +468,7 @@ class RepoCache:
                         f"Offline mode enabled and cached clone missing for {repository}: {repo_path}"
                     )
                 self.cache_dir.mkdir(parents=True, exist_ok=True)
-                _run_git(["clone", "--bare", "--no-tags", repo_url, str(repo_path)])
+                _run_git(["clone", "--bare", "--no-tags", "--", repo_url, str(repo_path)])
 
         missing_shas: set[str] = set()
         missing_pr_numbers: list[int] = []
@@ -529,6 +561,8 @@ def analyze_entry_with_pr_risk(
         cmd.extend(["--config", str(config_path)])
 
     env = os.environ.copy()
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
     src_path = str(REPO_ROOT / "src")
     existing_pythonpath = env.get("PYTHONPATH", "")
     if existing_pythonpath:
@@ -574,6 +608,13 @@ def analyze_entry_with_pr_risk(
     diff_stats = payload.get("diff_stats") or {}
     evidence = tuple(dict(item) for item in payload.get("evidence", ()))
     config_source = metadata.get("config_source")
+    if config_path is None and isinstance(config_source, Mapping):
+        if config_source.get("kind") != "default":
+            raise BenchmarkError(
+                f"{entry['id']}: expected default pr-risk policy when --config is omitted, "
+                f"but repository {repo_path} loaded config_source={dict(config_source)!r}. "
+                f"Use a bare clone or pass an explicit --config file."
+            )
 
     return EntryPrediction(
         entry_id=str(entry["id"]),
@@ -626,8 +667,10 @@ def collect_predictions_for_entries(
     return predictions
 
 
-def load_predictions_file(path: Path) -> dict[str, EntryPrediction]:
-    """Load pre-computed per-PR predictions from JSON."""
+def load_predictions_with_metadata(
+    path: Path,
+) -> tuple[dict[str, EntryPrediction], dict[str, Any]]:
+    """Load pre-computed per-PR predictions and top-level metadata from JSON."""
     if not path.is_file():
         raise BenchmarkError(f"Predictions file not found: {path}")
     try:
@@ -640,9 +683,38 @@ def load_predictions_file(path: Path) -> dict[str, EntryPrediction]:
         raise BenchmarkError("Predictions file must be a JSON object with a 'predictions' list")
 
     loaded: dict[str, EntryPrediction] = {}
-    for item in records:
-        pred = EntryPrediction.from_dict(item)
+    for index, item in enumerate(records):
+        if not isinstance(item, Mapping):
+            raise BenchmarkError(
+                f"Predictions entry at index {index} in {path} must be a JSON object"
+            )
+        try:
+            pred = EntryPrediction.from_dict(item)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise BenchmarkError(
+                f"Malformed prediction entry at index {index} in {path}: {exc}"
+            ) from exc
+        if pred.level not in VALID_PR_RISK_LEVELS:
+            raise BenchmarkError(
+                f"Invalid pr-risk level {pred.level!r} for {pred.entry_id!r} in {path}"
+            )
+        if pred.entry_id in loaded:
+            raise BenchmarkError(
+                f"Duplicate entry_id {pred.entry_id!r} in predictions file {path}"
+            )
         loaded[pred.entry_id] = pred
+
+    metadata = {
+        "config_path": raw.get("config_path"),
+        "partition_scope": raw.get("partition_scope"),
+        "dataset_path": raw.get("dataset_path"),
+    }
+    return loaded, metadata
+
+
+def load_predictions_file(path: Path) -> dict[str, EntryPrediction]:
+    """Load pre-computed per-PR predictions from JSON."""
+    loaded, _metadata = load_predictions_with_metadata(path)
     return loaded
 
 
@@ -655,7 +727,6 @@ def save_predictions_file(
     config_path: str | None = None,
 ) -> None:
     """Persist per-PR predictions for reproducible offline re-aggregation."""
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "harness_version": HARNESS_VERSION,
         "partition_scope": partition_scope,
@@ -664,7 +735,11 @@ def save_predictions_file(
         "count": len(predictions),
         "predictions": [predictions[key].to_dict() for key in sorted(predictions.keys())],
     }
-    path.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    except OSError as exc:
+        raise BenchmarkError(f"Failed to write predictions file {path}: {exc}") from exc
 
 
 def load_baseline_thresholds_file(path: Path) -> dict[str, bm.BaselineThresholds]:
@@ -681,14 +756,39 @@ def load_baseline_thresholds_file(path: Path) -> dict[str, bm.BaselineThresholds
         raise BenchmarkError("Baseline thresholds file must contain a JSON object")
 
     result: dict[str, bm.BaselineThresholds] = {}
-    for key in ("diff_churn_baseline", "files_changed_baseline"):
+    for key, expected_feature in EXPECTED_BASELINE_FEATURES.items():
         if key not in thresholds_map or not isinstance(thresholds_map[key], Mapping):
             raise BenchmarkError(f"Baseline thresholds file missing {key!r}")
-        parsed = bm.BaselineThresholds.from_dict(thresholds_map[key])
+        try:
+            parsed = bm.BaselineThresholds.from_dict(thresholds_map[key])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise BenchmarkError(
+                f"Malformed baseline threshold entry {key!r} in {path}: {exc}"
+            ) from exc
         if parsed.source_partition != "calibration":
             raise BenchmarkError(
                 f"Baseline threshold for {key} must originate from 'calibration' partition, "
                 f"got {parsed.source_partition!r}"
+            )
+        if parsed.feature != expected_feature:
+            raise BenchmarkError(
+                f"Baseline threshold for {key} must use feature {expected_feature!r}, "
+                f"got {parsed.feature!r}"
+            )
+        if parsed.medium_plus_threshold is None and parsed.high_threshold is not None:
+            raise BenchmarkError(
+                f"Baseline threshold for {key} has high_threshold={parsed.high_threshold} "
+                f"while medium_plus_threshold is null"
+            )
+        if (
+            parsed.medium_plus_threshold is not None
+            and parsed.high_threshold is not None
+            and parsed.high_threshold < parsed.medium_plus_threshold
+        ):
+            raise BenchmarkError(
+                f"Baseline threshold for {key} violates monotonicity: "
+                f"high_threshold ({parsed.high_threshold}) < "
+                f"medium_plus_threshold ({parsed.medium_plus_threshold})"
             )
         result[key] = parsed
     return result
@@ -697,16 +797,25 @@ def load_baseline_thresholds_file(path: Path) -> dict[str, bm.BaselineThresholds
 def save_baseline_thresholds_file(
     path: Path,
     thresholds: Mapping[str, bm.BaselineThresholds],
+    *,
+    dataset_path: str | None = None,
+    config_path: str | None = None,
 ) -> None:
     """Save frozen calibration-derived baseline thresholds to JSON."""
-    path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "harness_version": HARNESS_VERSION,
+        "pr_risk_version": _get_pr_risk_version(),
+        "dataset_path": dataset_path,
+        "config_path": config_path,
         "baseline_thresholds": {
             key: value.to_dict() for key, value in thresholds.items()
         },
     }
-    path.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    except OSError as exc:
+        raise BenchmarkError(f"Failed to write baseline thresholds file {path}: {exc}") from exc
 
 
 def evaluate_slice(
@@ -901,6 +1010,31 @@ def _get_pr_risk_version() -> str:
         return "unknown"
 
 
+def _validate_prediction_matches_entry(
+    entry: Mapping[str, Any],
+    pred: EntryPrediction,
+) -> None:
+    entry_id = str(entry["id"])
+    if pred.level not in VALID_PR_RISK_LEVELS:
+        raise BenchmarkError(f"Invalid pr-risk level {pred.level!r} for {entry_id!r}")
+    if (
+        pred.repository != entry["repository"]
+        or pred.pr_number != entry["pr_number"]
+        or pred.partition != entry["partition"]
+    ):
+        raise BenchmarkError(
+            f"Prediction metadata mismatch for {entry_id}: "
+            f"prediction has ({pred.repository}#{pred.pr_number}, partition={pred.partition}), "
+            f"manifest has ({entry['repository']}#{entry['pr_number']}, partition={entry['partition']})"
+        )
+    if pred.merge_base_sha != entry["merge_base_sha"] or pred.head_sha != entry["head_sha"]:
+        raise BenchmarkError(
+            f"Prediction SHA mismatch for {entry_id}: "
+            f"prediction has {pred.merge_base_sha}..{pred.head_sha}, "
+            f"manifest has {entry['merge_base_sha']}..{entry['head_sha']}"
+        )
+
+
 def run_evaluation(
     manifest: Mapping[str, Any],
     *,
@@ -910,6 +1044,7 @@ def run_evaluation(
     predictions: Mapping[str, EntryPrediction] | None = None,
     baseline_thresholds: Mapping[str, bm.BaselineThresholds] | None = None,
     config_path: Path | None = None,
+    reported_config_path: str | None = None,
     analyzer: Callable[[Mapping[str, Any], Path], EntryPrediction] | None = None,
     verify_partition_rule: bool = False,
 ) -> tuple[dict[str, Any], dict[str, EntryPrediction], dict[str, bm.BaselineThresholds] | None]:
@@ -918,6 +1053,13 @@ def run_evaluation(
         raise BenchmarkError(
             f"Invalid partition {partition!r}; must be one of {VALID_PARTITION_CHOICES}"
         )
+    if predictions is not None and config_path is not None:
+        raise BenchmarkError(
+            "Cannot combine --config with pre-computed predictions (--predictions-input); "
+            "re-run without --predictions-input to evaluate a different policy config."
+        )
+    if config_path is not None and not config_path.is_file():
+        raise BenchmarkError(f"Policy config file not found: {config_path}")
 
     validate_manifest(manifest, verify_partition_rule=verify_partition_rule)
     all_entries: list[Mapping[str, Any]] = list(manifest["entries"])
@@ -948,10 +1090,18 @@ def run_evaluation(
             str(e["id"]) for e in entries_needed_for_prediction if str(e["id"]) not in all_predictions
         ]
         if missing_ids:
+            hint = ""
+            if partition == "held_out" and baseline_thresholds is None:
+                hint = (
+                    " (Calibration predictions are needed to derive baseline thresholds; "
+                    "pass --baseline-thresholds <file> to evaluate held_out without calibration predictions.)"
+                )
             raise BenchmarkError(
                 f"Predictions input missing {len(missing_ids)} required entry(ies): "
-                f"{', '.join(missing_ids[:5])}"
+                f"{', '.join(missing_ids[:5])}{hint}"
             )
+        for entry in entries_needed_for_prediction:
+            _validate_prediction_matches_entry(entry, all_predictions[str(entry["id"])])
     else:
         cache = repo_cache if repo_cache is not None else RepoCache()
         all_predictions = collect_predictions_for_entries(
@@ -960,6 +1110,8 @@ def run_evaluation(
             config_path=config_path,
             analyzer=analyzer,
         )
+        for entry in entries_needed_for_prediction:
+            _validate_prediction_matches_entry(entry, all_predictions[str(entry["id"])])
 
     # Strictly enforce calibration-only baseline threshold fitting (never fit on held_out).
     resolved_thresholds: dict[str, bm.BaselineThresholds] | None
@@ -1009,13 +1161,17 @@ def run_evaluation(
         str(e["id"]): all_predictions[str(e["id"])] for e in entries_to_evaluate
     }
 
+    effective_config_label = (
+        str(config_path) if config_path is not None else reported_config_path
+    )
+
     report: dict[str, Any] = {
         "harness_version": HARNESS_VERSION,
         "dataset_path": dataset_path,
         "dataset_schema_version": manifest["schema_version"],
         "methodology_version": manifest["methodology_version"],
         "pr_risk_version": _get_pr_risk_version(),
-        "config_path": str(config_path) if config_path is not None else None,
+        "config_path": effective_config_label,
         "requested_partition": partition,
         "evaluated_partitions": target_partitions,
         "tie_breaking_policy": bm.TIE_BREAKING_POLICY,
@@ -1079,6 +1235,28 @@ def _render_binary_target_markdown(
         ("files_changed_baseline", "`files_changed_baseline`"),
     )
     models = target_block["models"]
+    any_tie_split = False
+    any_clamped_k = False
+
+    def _fmt_at_k(entry: Mapping[str, Any], field: str) -> str:
+        nonlocal any_tie_split, any_clamped_k
+        val = _fmt_float(entry[field])
+        if entry.get("boundary_tie_split"):
+            any_tie_split = True
+            return f"{val}*"
+        if entry.get("effective_k", 0) < entry.get("requested_k", 0):
+            any_clamped_k = True
+        return val
+
+    def _fmt_budget_pair(entry: Mapping[str, Any]) -> str:
+        nonlocal any_tie_split
+        p_str = _fmt_float(entry["precision"])
+        r_str = _fmt_float(entry["recall"])
+        if entry.get("boundary_tie_split"):
+            any_tie_split = True
+            return f"{p_str}* / {r_str}*"
+        return f"{p_str} / {r_str}"
+
     for key, label in model_labels:
         rank = models[key]["ranking"]
         at_k = rank["at_k"]
@@ -1092,19 +1270,31 @@ def _render_binary_target_markdown(
                     label,
                     _fmt_float(rank["pr_auc"]),
                     _fmt_float(rank["roc_auc"]),
-                    _fmt_float(at_k["5"]["precision"]),
-                    _fmt_float(at_k["5"]["recall"]),
-                    _fmt_float(at_k["10"]["precision"]),
-                    _fmt_float(at_k["10"]["recall"]),
-                    _fmt_float(at_k["15"]["precision"]),
-                    _fmt_float(at_k["15"]["recall"]),
-                    _fmt_float(at_k["20"]["precision"]),
-                    _fmt_float(at_k["20"]["recall"]),
-                    f"{_fmt_float(p10['precision'])} / {_fmt_float(p10['recall'])}",
-                    f"{_fmt_float(p20['precision'])} / {_fmt_float(p20['recall'])}",
+                    _fmt_at_k(at_k["5"], "precision"),
+                    _fmt_at_k(at_k["5"], "recall"),
+                    _fmt_at_k(at_k["10"], "precision"),
+                    _fmt_at_k(at_k["10"], "recall"),
+                    _fmt_at_k(at_k["15"], "precision"),
+                    _fmt_at_k(at_k["15"], "recall"),
+                    _fmt_at_k(at_k["20"], "precision"),
+                    _fmt_at_k(at_k["20"], "recall"),
+                    _fmt_budget_pair(p10),
+                    _fmt_budget_pair(p20),
                 ]
             )
             + " |"
+        )
+    if any_tie_split:
+        lines.append("")
+        lines.append(
+            "_`*` Boundary tie split: a tied score group straddled rank `k`; value is the exact "
+            "order-invariant tie-averaged expectation (see JSON `boundary_tie_group_size`)._"
+        )
+    if any_clamped_k:
+        lines.append("")
+        lines.append(
+            f"_Note: Slice size (`n={target_block['support']}`) is smaller than one or more "
+            "requested `k` values; those entries are evaluated at `effective_k = n`._"
         )
     lines.append("")
 
@@ -1565,11 +1755,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.dataset, verify_partition_rule=args.verify_partition_rule
         )
         repo_map = _parse_repo_map(args.repo_map)
-        loaded_predictions = (
-            load_predictions_file(args.predictions_input)
-            if args.predictions_input is not None
-            else None
-        )
+        loaded_predictions = None
+        predictions_config_path: str | None = None
+        if args.predictions_input is not None:
+            loaded_predictions, pred_meta = load_predictions_with_metadata(args.predictions_input)
+            raw_cfg = pred_meta.get("config_path")
+            predictions_config_path = str(raw_cfg) if raw_cfg is not None else None
         loaded_thresholds = (
             load_baseline_thresholds_file(args.baseline_thresholds)
             if args.baseline_thresholds is not None
@@ -1585,8 +1776,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             predictions=loaded_predictions,
             baseline_thresholds=loaded_thresholds,
             config_path=args.config,
+            reported_config_path=predictions_config_path,
             verify_partition_rule=args.verify_partition_rule,
         )
+
+        effective_config_path = report["config_path"]
 
         if args.save_predictions is not None:
             save_predictions_file(
@@ -1594,7 +1788,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 scoped_predictions,
                 partition_scope=args.partition,
                 dataset_path=str(args.dataset),
-                config_path=str(args.config) if args.config is not None else None,
+                config_path=effective_config_path,
             )
 
         if args.save_baseline_thresholds is not None:
@@ -1602,31 +1796,39 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise BenchmarkError(
                     "Cannot save baseline thresholds because no calibration thresholds were computed"
                 )
-            save_baseline_thresholds_file(args.save_baseline_thresholds, resolved_thresholds)
+            save_baseline_thresholds_file(
+                args.save_baseline_thresholds,
+                resolved_thresholds,
+                dataset_path=str(args.dataset),
+                config_path=effective_config_path,
+            )
 
         json_text = json.dumps(report, indent=2, allow_nan=False) + "\n"
         md_text = render_markdown_report(report)
         text_out = render_text_report(report)
 
-        if args.json_out is not None:
-            args.json_out.parent.mkdir(parents=True, exist_ok=True)
-            args.json_out.write_text(json_text, encoding="utf-8")
+        try:
+            if args.json_out is not None:
+                args.json_out.parent.mkdir(parents=True, exist_ok=True)
+                args.json_out.write_text(json_text, encoding="utf-8")
 
-        if args.markdown_out is not None:
-            args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
-            args.markdown_out.write_text(md_text, encoding="utf-8")
+            if args.markdown_out is not None:
+                args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
+                args.markdown_out.write_text(md_text, encoding="utf-8")
 
-        primary_text = {
-            "json": json_text,
-            "markdown": md_text,
-            "text": text_out,
-        }[args.format]
+            primary_text = {
+                "json": json_text,
+                "markdown": md_text,
+                "text": text_out,
+            }[args.format]
 
-        if args.output is not None:
-            args.output.parent.mkdir(parents=True, exist_ok=True)
-            args.output.write_text(primary_text, encoding="utf-8")
-        else:
-            _write_stdout_text(primary_text)
+            if args.output is not None:
+                args.output.parent.mkdir(parents=True, exist_ok=True)
+                args.output.write_text(primary_text, encoding="utf-8")
+            else:
+                _write_stdout_text(primary_text)
+        except OSError as exc:
+            raise BenchmarkError(f"Failed to write report output: {exc}") from exc
     except BenchmarkError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
