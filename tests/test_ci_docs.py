@@ -16,6 +16,7 @@ from pr_risk import cli, config
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DOC_FILES = (
     REPO_ROOT / "README.md",
+    REPO_ROOT / "BENCHMARKS.md",
     REPO_ROOT / "docs" / "github-actions.md",
     REPO_ROOT / "docs" / "gitlab-ci.md",
     REPO_ROOT / "docs" / "security.md",
@@ -393,7 +394,7 @@ def test_hosted_ci_synthetic_pr_pattern_end_to_end(tmp_path, capsys, monkeypatch
     assert cli.app([*base_args, "--format", "markdown"]) == 0
     md_out = capsys.readouterr().out
     assert "## PR Risk Report" in md_out
-    assert "**Risk:** HIGH - 100/100 (uncapped: 150)" in md_out
+    assert "**Risk:** HIGH - 100/100 (uncapped: 120)" in md_out
     assert "- Diff mode: `merge-base`" in md_out
     assert "- Config source: `git-ref` (`origin/main:.pr-risk.toml`" in md_out
     assert "unrelated_on_main.cpp" not in md_out
@@ -405,7 +406,7 @@ def test_hosted_ci_synthetic_pr_pattern_end_to_end(tmp_path, capsys, monkeypatch
     Draft202012Validator(schema).validate(json_payload)
     assert json_payload["level"] == "HIGH"
     assert json_payload["score"] == 100
-    assert json_payload["uncapped_score"] == 150
+    assert json_payload["uncapped_score"] == 120
     assert json_payload["metadata"]["config_source"]["kind"] == "git-ref"
     assert "src/unrelated_on_main.cpp" not in json_payload["changed_files"]
 

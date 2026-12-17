@@ -258,7 +258,7 @@ def test_schema_validates_config_sources_and_zero_weight_policy(tmp_path, capsys
             None,
             None,
             runner.ExecutionResult(build=None, test=None, executor="local"),
-            "careful_review",
+            "normal_review",
         ),
         (
             "passing_local",
@@ -269,7 +269,7 @@ def test_schema_validates_config_sources_and_zero_weight_policy(tmp_path, capsys
                 test=runner.CommandResult("test", "ctest --test-dir build", 0, "ok", "", False, 0.5),
                 executor="local",
             ),
-            "careful_review",
+            "normal_review",
         ),
         (
             "passing_docker",
@@ -280,7 +280,7 @@ def test_schema_validates_config_sources_and_zero_weight_policy(tmp_path, capsys
                 test=runner.CommandResult("test", "ctest --test-dir build", 0, "", "", False, 1.0),
                 executor="docker",
             ),
-            "careful_review",
+            "normal_review",
         ),
         (
             "build_failed_test_skipped",
@@ -339,7 +339,7 @@ def test_schema_validates_config_sources_and_zero_weight_policy(tmp_path, capsys
                 test=runner.CommandResult("test", "ctest --test-dir build", 0, "", "", False, 0.4),
                 executor="local",
             ),
-            "careful_review",
+            "normal_review",
         ),
         (
             "build_failed_no_test_command",
@@ -383,7 +383,7 @@ def test_schema_validates_config_sources_and_zero_weight_policy(tmp_path, capsys
             "cmake --build build",
             "ctest --test-dir build",
             runner.ExecutionResult(build=None, test=None, executor="local"),
-            "careful_review",
+            "normal_review",
         ),
     ],
 )

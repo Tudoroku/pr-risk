@@ -31,7 +31,7 @@ Planned:
 - `v1.4.0` = Native PR Integration via reusable GitHub Action & Checks (requires relaxing PR comment restriction below)
 - `v2.0.0` = Extensible Risk Engine
 
-Team policies in `.pr-risk.toml` apply to every analysis (from the checkout by default, or from a trusted `--config` file / `--config-ref` Git ref). Omitted settings use the v0.7.0 scoring defaults. Keep policy validation independent of execution settings when those settings are inactive. Text, JSON, Markdown, and CI use the same risk result.
+Team policies in `.pr-risk.toml` apply to every analysis (from the checkout by default, or from a trusted `--config` file / `--config-ref` Git ref). Omitted settings use the v0.9.1 calibrated scoring defaults (see `BENCHMARKS.md`). Keep policy validation independent of execution settings when those settings are inactive. Text, JSON, Markdown, and CI use the same risk result.
 
 ## Architecture
 
