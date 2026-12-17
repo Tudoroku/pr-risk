@@ -4,6 +4,20 @@
 a CLI tool, not a GitHub App, and does not post PR comments automatically.
 Reports can appear on the workflow run page or be downloaded as artifacts.
 
+> **Hosted CI verification:** The documented GitHub Actions workflow patterns
+> below—including `--diff-mode merge-base`, trusted `--config-ref`, Markdown
+> `GITHUB_STEP_SUMMARY` output, JSON schema validation against
+> [`docs/schemas/report-v1.schema.json`](schemas/report-v1.schema.json),
+> `if: always()` JSON artifact upload after a `--ci --fail-on` exit code `1`,
+> and `--explain` graceful fallback—are continuously verified on GitHub-hosted
+> `ubuntu-latest` runners in
+> [`.github/workflows/verify-pr-risk-ci.yml`](../.github/workflows/verify-pr-risk-ci.yml).
+>
+> **Security:** Before enabling `--run-checks`, `--explain`, or CI gates on
+> public repositories, read the [Security & Threat Model](security.md) (fork
+> PRs, `pull_request_target` hazards, trusted config enforcement, and untrusted
+> Markdown rendering defenses).
+
 ## Basic PR workflow
 
 Save this as `.github/workflows/pr-risk.yml` in the repository being analyzed:
@@ -36,25 +50,37 @@ jobs:
           "git+https://github.com/Tudoroku/pr-risk.git@v0.9.0"
       - name: Write Markdown summary
         shell: bash
+        env:
+          BASE_REF: origin/${{ github.base_ref }}
         run: >-
-          pr-risk analyze --repo . --base "origin/${{ github.base_ref }}"
-          --diff-mode merge-base --config-ref "origin/${{ github.base_ref }}"
+          pr-risk analyze --repo . --base "$BASE_REF"
+          --diff-mode merge-base --config-ref "$BASE_REF"
           --format markdown | tee -a "$GITHUB_STEP_SUMMARY"
 ```
 
 The package is not published on PyPI yet. For integration into other C++/CMake
-repositories, install from the pinned `v0.9.0` Git tag above.
-`python -m pip install -e .` is appropriate only when the checked-out repository
-is `pr-risk` itself.
+repositories, install from the pinned `v0.9.0` Git tag above for `pr-risk
+analyze`. Features added ahead of `v1.0.0` (`pr-risk doctor`, `pr-risk init`,
+`pr-risk config validate`, `schema_version: "1.0"`, and report-rendering
+hardening) live on `main` (pin to a `main` commit SHA or `v1.0.0` once
+tagged). `python -m pip install -e .` is appropriate only when the checked-out
+repository is `pr-risk` itself.
 
 `fetch-depth: 0` fetches the history and branch refs needed for the comparison.
-`github.base_ref` selects the PR's target branch instead of assuming its name.
-`--diff-mode merge-base` compares strictly from the Git merge-base to `HEAD`,
-isolating PR-introduced changes even when the target branch has moved ahead.
-`--config-ref "origin/${{ github.base_ref }}"` loads `.pr-risk.toml` from the
-trusted target branch instead of the PR checkout so a PR cannot weaken its own
-policy weights, thresholds, or CI settings. Local runs continue to default to
+Passing `BASE_REF: origin/${{ github.base_ref }}` through `env:` avoids shell
+expression interpolation and selects the PR's target branch instead of assuming
+its name. `--diff-mode merge-base` compares strictly from the Git merge-base to
+`HEAD`, isolating PR-introduced changes even when the target branch has moved
+ahead. `--config-ref "$BASE_REF"` loads `.pr-risk.toml` from the trusted target
+branch instead of the PR checkout so a PR cannot weaken its own policy weights,
+thresholds, or CI settings. Local runs continue to default to
 `--diff-mode working-tree` (`git diff BASE`).
+
+To check runner prerequisites or validate `.pr-risk.toml` in CI, you can also
+run `pr-risk doctor --repo .` and
+`pr-risk config validate --repo . --config-ref "$BASE_REF"` (for repositories
+that commit a `.pr-risk.toml`). To bootstrap a starter config locally without
+running build commands, run `pr-risk init --repo .`.
 
 `--format markdown` writes the report to stdout, including the deterministic
 risk score (and `uncapped_score` when capped), recommendation, reasons,
@@ -71,9 +97,11 @@ To fail on HIGH risk, add this step after installation:
 
 ```yaml
 - name: Enforce risk threshold
+  env:
+    BASE_REF: origin/${{ github.base_ref }}
   run: >-
-    pr-risk analyze --repo . --base "origin/${{ github.base_ref }}"
-    --diff-mode merge-base --config-ref "origin/${{ github.base_ref }}"
+    pr-risk analyze --repo . --base "$BASE_REF"
+    --diff-mode merge-base --config-ref "$BASE_REF"
     --ci --fail-on high
 ```
 
@@ -122,14 +150,18 @@ Generate the JSON report before enforcing the threshold:
 
 ```yaml
 - name: Write JSON report
+  env:
+    BASE_REF: origin/${{ github.base_ref }}
   run: >-
-    pr-risk analyze --repo . --base "origin/${{ github.base_ref }}"
-    --diff-mode merge-base --config-ref "origin/${{ github.base_ref }}"
+    pr-risk analyze --repo . --base "$BASE_REF"
+    --diff-mode merge-base --config-ref "$BASE_REF"
     --format json > pr-risk.json
 - name: Enforce risk threshold
+  env:
+    BASE_REF: origin/${{ github.base_ref }}
   run: >-
-    pr-risk analyze --repo . --base "origin/${{ github.base_ref }}"
-    --diff-mode merge-base --config-ref "origin/${{ github.base_ref }}"
+    pr-risk analyze --repo . --base "$BASE_REF"
+    --diff-mode merge-base --config-ref "$BASE_REF"
     --ci --fail-on high
 - name: Upload JSON report
   uses: actions/upload-artifact@v4
@@ -144,6 +176,10 @@ Generate the JSON report before enforcing the threshold:
 Without it, the existing report would not be uploaded when it matters most.
 An artifact cannot provide a valid report if analysis itself failed before
 producing one.
+
+The emitted JSON on `main` / upcoming `v1.0.0` conforms to the versioned v1.0
+contract (`schema_version: "1.0"`) formally defined in
+[`docs/schemas/report-v1.schema.json`](schemas/report-v1.schema.json).
 
 ## Docker checks on trusted branches or internal PRs
 
@@ -162,9 +198,11 @@ For a workflow restricted to trusted PRs, replace the summary step with:
 ```yaml
 - name: Run trusted checks and write summary
   shell: bash
+  env:
+    BASE_REF: origin/${{ github.base_ref }}
   run: |
-    pr-risk analyze --repo . --base "origin/${{ github.base_ref }}" \
-      --diff-mode merge-base --config-ref "origin/${{ github.base_ref }}" \
+    pr-risk analyze --repo . --base "$BASE_REF" \
+      --diff-mode merge-base --config-ref "$BASE_REF" \
       --run-checks --executor docker --format markdown \
       --ci --fail-on high | tee -a "$GITHUB_STEP_SUMMARY"
 ```
@@ -212,14 +250,15 @@ the risk threshold to that final score.
 - name: Write Markdown summary with advisory explanation
   shell: bash
   env:
+    BASE_REF: origin/${{ github.base_ref }}
     PR_RISK_LLM_API_KEY: ${{ secrets.PR_RISK_LLM_API_KEY }}
     # Optional overrides:
     # PR_RISK_LLM_MODEL: gpt-4o-mini
     # PR_RISK_LLM_BASE_URL: https://api.openai.com/v1
     # PR_RISK_LLM_TIMEOUT: "20"
   run: >-
-    pr-risk analyze --repo . --base "origin/${{ github.base_ref }}"
-    --diff-mode merge-base --config-ref "origin/${{ github.base_ref }}"
+    pr-risk analyze --repo . --base "$BASE_REF"
+    --diff-mode merge-base --config-ref "$BASE_REF"
     --format markdown --explain | tee -a "$GITHUB_STEP_SUMMARY"
 ```
 
@@ -247,6 +286,9 @@ Privacy, security, and CI guarantees for `--explain`:
 
 ## References
 
+- [pr-risk Security & Threat Model](security.md)
+- [pr-risk v1.0 JSON Report Schema](schemas/report-v1.schema.json)
+- [Hosted GitHub Actions verification workflow](../.github/workflows/verify-pr-risk-ci.yml)
 - [Checkout history and PR checkout behavior](https://github.com/actions/checkout)
 - [GitHub job summaries](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#adding-a-job-summary)
 - [Workflow shell and failure behavior](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)
