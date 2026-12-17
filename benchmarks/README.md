@@ -1,6 +1,6 @@
 # `pr-risk` Benchmark Evaluation Harness (`v0.9.1`)
 
-This directory contains the locked benchmark methodology ([`METHODOLOGY.md`](METHODOLOGY.md)), the curated historical PR manifest ([`dataset.json`](dataset.json)), and the reproducible static evaluation harness ([`evaluate.py`](evaluate.py), [`metrics.py`](metrics.py)).
+This directory contains the locked benchmark methodology ([`METHODOLOGY.md`](METHODOLOGY.md)), the curated historical PR manifest ([`dataset.json`](dataset.json)), and the reproducible static evaluation harness ([`evaluate.py`](evaluate.py), [`metrics.py`](metrics.py)). Published calibration and held-out benchmark results are in [`../BENCHMARKS.md`](../BENCHMARKS.md).
 
 ## Reproducible Evaluation Commands
 

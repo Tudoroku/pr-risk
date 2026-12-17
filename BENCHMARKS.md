@@ -16,7 +16,7 @@ This document publishes the `v0.9.1` real-world static benchmark evaluation and 
 3. **Key Empirical Findings (Before `v0.9.0` → After `v0.9.1`):**
    - **Pre-merge high review risk (`Tier 2a: reviewer_risk == "high"`):** Calibrated defaults improved capped PR-AUC on both `calibration` (`0.548` → **`0.633`**, `+0.085`) and untouched `held_out` (`0.693` → **`0.795`**, `+0.102`), lifted ROC-AUC on both (`0.867` → **`0.905`** calibration; `0.826` → **`0.885`** held-out), cut `HIGH` false-positive rates by ~3–4× (`0.174` → **`0.043`** calibration; `0.209` → **`0.070`** held-out), and reached **`1.000` Top-10% precision (`0.500` recall)** on `held_out` vs. `0.833 / 0.417` for `diff_churn_baseline`.
    - **Pre-merge elevated review risk & 3-class alignment (`Tier 2b/2c`):** On `held_out`, `pr-risk` (`v0.9.1`) outperformed both `diff_churn_baseline` and `files_changed_baseline` on Tier 2b PR-AUC (`0.833` vs. `0.778` and `0.669`; natural-prevalence `chronological_window`: `0.758` vs. `0.687` and `0.608`), achieved **`0` low-risk PRs misclassified as `HIGH`** (`0.0%` low-risk `HIGH` FPR on both partitions), and cut ordinal over-prediction sharply (`46.9%` → **`27.2%`** calibration; `41.8%` → **`29.1%`** held-out; natural-prevalence held-out exact accuracy `45.2%` → **`54.8%`**, Macro F1 `0.462` → **`0.574`**).
-   - **Documented post-merge regressions (`Tier 1: documented_outcome`):** Predicting post-merge regressions from static diffs alone is genuinely hard (`0.327` PR-AUC / `0.701` ROC-AUC on `calibration`; `0.358` PR-AUC / `0.602` ROC-AUC on `held_out`). On untouched `held_out`, calibrated `pr-risk` outperformed both `diff_churn_baseline` (`0.349` PR-AUC, `0.561` ROC-AUC) and `files_changed_baseline` (`0.265` PR-AUC, `0.435` ROC-AUC) on ranking metrics and doubled `HIGH` F1 at matched alert budget (`0.308` vs. `0.160` for `diff_churn_baseline`, `0.071` for `files_changed_baseline`). However, reducing `MEDIUM+` / `HIGH` alert volume traded off some Tier 1 recall (`MEDIUM+` `1.000` → `0.812` on `held_out`), missing small single-file CMake changes without recognized patch signals (see [Failure-Mode Analysis](#failure-mode-analysis)).
+   - **Documented post-merge regressions (`Tier 1: documented_outcome`):** Predicting post-merge regressions from static diffs alone is genuinely hard (`0.327` PR-AUC / `0.701` ROC-AUC on `calibration`; `0.358` PR-AUC / `0.602` ROC-AUC on `held_out`). On untouched `held_out`, calibrated `pr-risk` outperformed both `diff_churn_baseline` (`0.349` PR-AUC, `0.561` ROC-AUC) and `files_changed_baseline` (`0.265` PR-AUC, `0.435` ROC-AUC) on ranking metrics and nearly doubled `HIGH` F1 at matched alert budget (`0.308` vs. `0.160` for `diff_churn_baseline`, `0.071` for `files_changed_baseline`). However, reducing `MEDIUM+` / `HIGH` alert volume traded off some Tier 1 recall (`MEDIUM+` `1.000` → `0.812` on `held_out`), missing small single-file CMake changes without recognized patch signals (see [Failure-Mode Analysis](#failure-mode-analysis)).
    - **Score saturation (`score == 100`):** Reduced on `calibration` from `9.9%` (`8/81`) to **`6.2%` (`5/81`)** (`-37.5%`), and remained **`7.3%` (`4/55`)** on `held_out`, where all `4/4` saturated PRs were genuine `reviewer_risk == "high"` changes (`0.0%` saturation on `low`/`medium` PRs).
 
 ---
@@ -189,14 +189,14 @@ All ranking metrics follow the exact tie-handling policy in `benchmarks/metrics.
 | --- | --- | ---: | ---: | --- | --- | --- | --- |
 | `calibration` (`n = 81`) | `pr-risk v0.9.0` (capped) | 0.335 | 0.691 | 0.400* / 0.222* | 0.300 / 0.333 | 0.333 / 0.167 | 0.331* / 0.312* |
 | `calibration` (`n = 81`) | `pr-risk v0.9.0` (uncapped) | 0.328 | 0.686 | 0.400* / 0.222* | 0.300 / 0.333 | 0.333 / 0.167 | 0.331* / 0.312* |
-| `calibration` (`n = 81`) | **`pr-risk v0.9.1` (capped)** | **0.327** | **0.701** | **0.400* / 0.222*** | **0.300 / 0.333** | **0.333 / 0.167** | **0.328* / 0.310*** |
-| `calibration` (`n = 81`) | **`pr-risk v0.9.1` (uncapped)** | **0.330** | **0.700** | **0.400* / 0.222*** | **0.300 / 0.333** | **0.333 / 0.167** | **0.328* / 0.310*** |
+| `calibration` (`n = 81`) | **`pr-risk v0.9.1` (capped)** | **0.327** | **0.701** | **0.400\* / 0.222\*** | **0.300 / 0.333** | **0.333 / 0.167** | **0.328\* / 0.310\*** |
+| `calibration` (`n = 81`) | **`pr-risk v0.9.1` (uncapped)** | **0.330** | **0.700** | **0.400\* / 0.222\*** | **0.300 / 0.333** | **0.333 / 0.167** | **0.328\* / 0.310\*** |
 | `calibration` (`n = 81`) | `diff_churn_baseline` | 0.399 | 0.745 | 0.300 / 0.167 | 0.450* / 0.500* | 0.333 / 0.167 | 0.471 / 0.444 |
 | `calibration` (`n = 81`) | `files_changed_baseline` | 0.280 | 0.643 | 0.133* / 0.074* | 0.350 / 0.389 | 0.111 / 0.056 | 0.279* / 0.264* |
 | **`held_out` (`n = 55`)** | `pr-risk v0.9.0` (capped) | 0.360 | 0.599 | 0.450* / 0.281* | 0.350* / 0.438* | 0.333* / 0.125* | 0.455 / 0.312 |
 | **`held_out` (`n = 55`)** | `pr-risk v0.9.0` (uncapped) | 0.360 | 0.597 | 0.450* / 0.281* | 0.350* / 0.438* | 0.333* / 0.125* | 0.455 / 0.312 |
-| **`held_out` (`n = 55`)** | **`pr-risk v0.9.1` (capped)** | **0.358** | **0.602** | **0.400 / 0.250** | **0.400 / 0.500** | **0.333 / 0.125** | **0.455* / 0.312*** |
-| **`held_out` (`n = 55`)** | **`pr-risk v0.9.1` (uncapped)** | **0.358** | **0.599** | **0.400 / 0.250** | **0.400 / 0.500** | **0.333 / 0.125** | **0.455* / 0.312*** |
+| **`held_out` (`n = 55`)** | **`pr-risk v0.9.1` (capped)** | **0.358** | **0.602** | **0.400 / 0.250** | **0.400 / 0.500** | **0.333 / 0.125** | **0.455\* / 0.312\*** |
+| **`held_out` (`n = 55`)** | **`pr-risk v0.9.1` (uncapped)** | **0.358** | **0.599** | **0.400 / 0.250** | **0.400 / 0.500** | **0.333 / 0.125** | **0.455\* / 0.312\*** |
 | **`held_out` (`n = 55`)** | `diff_churn_baseline` | 0.349 | 0.561 | 0.200 / 0.125 | 0.400 / 0.500 | 0.333 / 0.125 | 0.182 / 0.125 |
 | **`held_out` (`n = 55`)** | `files_changed_baseline` | 0.265 | 0.435 | 0.100 / 0.062 | 0.272* / 0.340* | 0.000 / 0.000 | 0.091* / 0.062* |
 
@@ -229,7 +229,7 @@ All ranking metrics follow the exact tie-handling policy in `benchmarks/metrics.
 
 *Positives: `12/81` (`14.8%`) on `calibration`; `12/55` (`21.8%`) on `held_out`.*
 
-| Partition | Model | Capped PR-AUC | Uncapped PR-AUC | ROC-AUC | Top-10% P / R | `HIGH` Alert Rate | `HIGH` Precision | `HIGH` Recall | `HIGH` F1 | `HIGH` FPR |
+| Partition | Model | Capped PR-AUC | Uncapped PR-AUC | Capped ROC-AUC | Top-10% P / R | `HIGH` Alert Rate | `HIGH` Precision | `HIGH` Recall | `HIGH` F1 | `HIGH` FPR |
 | --- | --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
 | `calibration` | `pr-risk v0.9.0` | 0.548 | 0.673 | 0.867 | 0.667 / 0.500 | 27.2% | 0.455 | 0.833 | 0.588 | 0.174 |
 | `calibration` | **`pr-risk v0.9.1`** | **0.633** | **0.700** | **0.905** | **0.667 / 0.500** | **13.6%** | **0.727** | **0.667** | **0.696** | **0.043** |
@@ -247,11 +247,11 @@ All ranking metrics follow the exact tie-handling policy in `benchmarks/metrics.
 | Partition | Model | PR-AUC | ROC-AUC | Top-20% P / R | `MEDIUM+` Precision | `MEDIUM+` Recall | `MEDIUM+` F1 | `MEDIUM+` FPR | `HIGH` Precision / FPR |
 | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | --- |
 | `calibration` | `pr-risk v0.9.0` | 0.836 | 0.855 | 0.963* / 0.420* | 0.582 | 1.000 | 0.736 | 0.667 | 0.909 / 0.048 |
-| `calibration` | **`pr-risk v0.9.1`** | **0.849** | **0.869** | **0.966* / 0.421*** | **0.655** | **0.923** | **0.766** | **0.452** | **1.000 / 0.000** |
+| `calibration` | **`pr-risk v0.9.1`** | **0.849** | **0.869** | **0.966\* / 0.421\*** | **0.655** | **0.923** | **0.766** | **0.452** | **1.000 / 0.000** |
 | `calibration` | `diff_churn` (`v0.9.1` budget) | 0.841 | 0.836 | 0.941 / 0.410 | 0.630 | 0.872 | 0.731 | 0.476 | 0.909 / 0.024 |
 | `calibration` | `files_changed` (`v0.9.1` budget) | 0.695 | 0.712 | 0.809* / 0.353* | 0.676 | 0.641 | 0.658 | 0.286 | 0.833 / 0.048 |
 | **`held_out`** | `pr-risk v0.9.0` | 0.828 | 0.777 | 0.909 / 0.303 | 0.673 | 1.000 | 0.805 | 0.727 | 0.895 / 0.091 |
-| **`held_out`** | **`pr-risk v0.9.1`** | **0.833** | **0.765** | **1.000* / 0.333*** | **0.683** | **0.848** | **0.757** | **0.591** | **1.000 / 0.000** |
+| **`held_out`** | **`pr-risk v0.9.1`** | **0.833** | **0.765** | **1.000\* / 0.333\*** | **0.683** | **0.848** | **0.757** | **0.591** | **1.000 / 0.000** |
 | **`held_out`** | `diff_churn` (`v0.9.1` budget) | 0.778 | 0.715 | 0.727 / 0.242 | 0.683 | 0.848 | 0.757 | 0.591 | 0.778 / 0.091 |
 | **`held_out`** | `files_changed` (`v0.9.1` budget) | 0.669 | 0.573 | 0.591* / 0.197* | 0.667 | 0.545 | 0.600 | 0.409 | 0.583 / 0.227 |
 
@@ -341,7 +341,7 @@ Candid inspection of errors across both partitions reveals five recurring limita
      - `fmtlib/fmt#3485` (`calibration`, `14` lines, 1 header, `high` reviewer risk, documented ABI breakage): adding `[[no_unique_address]]` to `basic_memory_buffer` scored `40 (MEDIUM)` with no API patch signal.
      - Small 1–18 line header fixes (`gabime/spdlog#2396`, `gabime/spdlog#3312`, `fmtlib/fmt#4258`, `fmtlib/fmt#4477`) triggered real post-merge breakages across specific compilers/standard libraries (`libc++-21`, `fmt 11.1.1`) while remaining indistinguishable from trivial header edits by static surface features alone.
 3. **Header-Only Library Tie-Cluster at `score == 40`:**
-   - In header-heavy C++ libraries (`fmt`, `spdlog`), single-header edits under `include/` without tests and without API patch signals cluster at `score == 40` (`header_api 20 + public_api_directory 10 + missing_tests 10`). On `calibration`, that 24-PR cluster contained 14 `low`-risk PRs, 9 `medium`-risk PRs, 1 `high`-risk PR, and 6 documented regressions. Keeping `40` in `MEDIUM` preserves high Tier 1 recall (`94.4%` calibration, `81.2%` held-out) at the cost of `45%–59%` Tier 2b `MEDIUM+` FPR; teams wanting fewer `MEDIUM` alerts on small header edits can raise `policy.thresholds.medium` (e.g., to `45` or `50`) in `.pr-risk.toml`.
+   - In header-heavy C++ libraries (`fmt`, `spdlog`, and header-bearing `Catch2` code), header-only edits under `include/` or `src/` without tests and without API patch signals cluster at `score == 40` (`header_api 20 + directory 10 + missing_tests 10`). On `calibration`, that 24-PR cluster (21 under `include/`, 3 under `src/`) contained 14 `low`-risk PRs, 9 `medium`-risk PRs, 1 `high`-risk PR, and 6 documented regressions. Keeping `40` in `MEDIUM` preserves high Tier 1 recall (`94.4%` calibration, `81.2%` held-out) at the cost of `45%–59%` Tier 2b `MEDIUM+` FPR; teams wanting fewer `MEDIUM` alerts on small header edits can raise `policy.thresholds.medium` (e.g., to `45` or `50`) in `.pr-risk.toml`.
 4. **Singular `test/` Directory & Hyphenated `*-test.*` Naming Conventions:**
    - As documented in [`docs/deterministic-consistency-audit.md`](docs/deterministic-consistency-audit.md), `_is_test_file` currently matches plural `tests/`, `test_*` prefixes, and `*_test.*` suffixes—not singular `test/` or hyphenated `*-test.cc` (used by `fmtlib/fmt`). Across `calibration`, `14/81` PRs (and `3/55` on `held_out`) incurred `missing_tests` despite modifying `test/*-test.cc` or `test/CMakeLists.txt` (for example, `fmtlib/fmt#3906` hit `70 HIGH` on `held_out` partly from `+10` `missing_tests` despite adding unit tests in `test/`). Lowering `missing_tests` from `25` to `10` reduced the blast radius of this convention mismatch without changing pinned rule semantics in `v0.9.1`, and extending test-path detection remains a clean future enhancement.
 5. **Where Simple Diff-Size (`diff_churn_baseline`) Remains Competitive:**

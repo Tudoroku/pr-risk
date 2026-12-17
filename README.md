@@ -952,7 +952,7 @@ Want to try `pr-risk` on a real C++17/CMake project without setting up your own 
 
 It provides a minimal CMake/CTest library (`mathlib`), a trusted `.pr-risk.toml` policy, GitHub Actions CI checks, and 5 reproducible PR/branch scenarios spanning `LOW`, `MEDIUM`, and `HIGH` risk:
 
-| # | Branch & Demo PR | Scenario | Verified Result (`--config-ref origin/main`) |
+| # | Branch & Demo PR | Scenario | Verified Result (`--config-ref origin/main`, demo repo's pinned `.pr-risk.toml`) |
 | --- | --- | --- | --- |
 | 1 | [`scenario/1-docs-only`](https://github.com/Tudoroku/pr-risk-cpp-demo/pull/1) | Docs-only update (`docs/overview.md`) | `0/100` (`LOW`, `normal_review`) |
 | 2 | [`scenario/2-routine-impl-with-tests`](https://github.com/Tudoroku/pr-risk-cpp-demo/pull/2) | Routine `src/` fix with matching `tests/` update | `20/100` (`LOW`, `normal_review`) |

@@ -16,6 +16,7 @@ from pr_risk import cli, config
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DOC_FILES = (
     REPO_ROOT / "README.md",
+    REPO_ROOT / "BENCHMARKS.md",
     REPO_ROOT / "docs" / "github-actions.md",
     REPO_ROOT / "docs" / "gitlab-ci.md",
     REPO_ROOT / "docs" / "security.md",
