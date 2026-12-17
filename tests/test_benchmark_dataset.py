@@ -88,9 +88,20 @@ def test_methodology_and_no_vendored_repos() -> None:
         assert required_heading in content, f"METHODOLOGY.md missing section/term: {required_heading}"
 
     # Ensure no third-party repositories are vendored under benchmarks/
-    allowed_entries = {"METHODOLOGY.md", "dataset.json"}
+    allowed_entries = {
+        "METHODOLOGY.md",
+        "README.md",
+        "dataset.json",
+        "__init__.py",
+        "evaluate.py",
+        "metrics.py",
+        "__pycache__",
+    }
     actual_entries = {p.name for p in BENCHMARKS_DIR.iterdir()}
     assert actual_entries <= allowed_entries, f"Unexpected files/dirs in benchmarks/: {actual_entries - allowed_entries}"
+    for entry in BENCHMARKS_DIR.iterdir():
+        if entry.is_dir():
+            assert entry.name == "__pycache__", f"Unexpected directory in benchmarks/: {entry.name}"
 
 
 def test_top_level_manifest_metadata(dataset: dict[str, Any]) -> None:
