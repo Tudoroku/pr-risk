@@ -53,9 +53,12 @@ a slim or custom image has Git. The first command checks that prerequisite.
 For a custom image, install Git and CA certificates when preparing the image.
 
 The package is not published on PyPI yet. Install from the pinned `v0.9.0` Git
-tag above for C++/CMake repositories. `python -m pip install -e .` applies only
-when the checked-out repository is `pr-risk` itself, not when analyzing another
-repository.
+tag above for `pr-risk analyze` in C++/CMake repositories. Features added ahead
+of `v1.0.0` (`pr-risk doctor`, `pr-risk init`, `pr-risk config validate`,
+`schema_version: "1.0"`, and report-rendering hardening) live on `main` (pin to
+a `main` commit SHA or `v1.0.0` once tagged). `python -m pip install -e .`
+applies only when the checked-out repository is `pr-risk` itself, not when
+analyzing another repository.
 
 `rules` selects merge request pipelines. `GIT_DEPTH: "0"` requests full Git
 history. The explicit fetch refspec creates or updates the remote-tracking
@@ -142,8 +145,8 @@ report after a threshold failure, although GitLab excludes jobs that time out
 from this guarantee. An artifact cannot contain a valid report if analysis
 failed before producing one; redirection alone can leave an empty file.
 
-The emitted JSON conforms to the versioned v1.0 contract
-(`schema_version: "1.0"`) defined in
+The emitted JSON on `main` / upcoming `v1.0.0` conforms to the versioned v1.0
+contract (`schema_version: "1.0"`) defined in
 [`docs/schemas/report-v1.schema.json`](schemas/report-v1.schema.json).
 
 `--ci` applies a failure threshold to the final risk level. It keeps the

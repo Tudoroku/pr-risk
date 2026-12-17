@@ -28,11 +28,13 @@ Get started on a C++/CMake repository in a few commands:
 
 ### 1. Install `pr-risk`
 
+To use the full `v1.0.0` workflow shown below (`doctor`, `init`, `config validate`, `schema_version: "1.0"`, and hardened report rendering), install from `main` (or a local checkout with `pip install -e ".[dev]"`) until `v1.0.0` is tagged:
+
 ```bash
-pip install "git+https://github.com/Tudoroku/pr-risk.git@v0.9.0"
+pip install "git+https://github.com/Tudoroku/pr-risk.git@main"
 ```
 
-*(For local development from this repository, run `pip install -e ".[dev]"`. Add the `[llm]` extra only if you plan to use optional `--explain` summaries.)*
+*(For the last tagged release supporting `pr-risk analyze` only, pin `@v0.9.0`. Add the `[llm]` extra only if you plan to use optional `--explain` summaries.)*
 
 ### 2. Check your environment (`pr-risk doctor`)
 
@@ -429,7 +431,7 @@ Build and test commands require `--run-checks` and a trusted checkout. Never use
 **Cause:** CI checkouts default to shallow clones (`fetch-depth: 1`) or do not fetch the target branch ref.
 
 **Fix:**
-- **GitHub Actions:** Set `fetch-depth: 0` on `actions/checkout@v4` and pass `--base "origin/$BASE_BRANCH"` (from `github.base_ref`).
+- **GitHub Actions:** Set `fetch-depth: 0` on `actions/checkout@v4`, expose `BASE_REF: origin/${{ github.base_ref }}` via `env:`, and pass `--base "$BASE_REF" --config-ref "$BASE_REF"`.
 - **GitLab CI:** Set `GIT_DEPTH: "0"` and run `git fetch origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"`.
 
 ### Distinguishing exit code `1` vs. exit code `2` in CI

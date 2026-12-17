@@ -59,9 +59,12 @@ jobs:
 ```
 
 The package is not published on PyPI yet. For integration into other C++/CMake
-repositories, install from the pinned `v0.9.0` Git tag above.
-`python -m pip install -e .` is appropriate only when the checked-out repository
-is `pr-risk` itself.
+repositories, install from the pinned `v0.9.0` Git tag above for `pr-risk
+analyze`. Features added ahead of `v1.0.0` (`pr-risk doctor`, `pr-risk init`,
+`pr-risk config validate`, `schema_version: "1.0"`, and report-rendering
+hardening) live on `main` (pin to a `main` commit SHA or `v1.0.0` once
+tagged). `python -m pip install -e .` is appropriate only when the checked-out
+repository is `pr-risk` itself.
 
 `fetch-depth: 0` fetches the history and branch refs needed for the comparison.
 Passing `BASE_REF: origin/${{ github.base_ref }}` through `env:` avoids shell
@@ -174,8 +177,8 @@ Without it, the existing report would not be uploaded when it matters most.
 An artifact cannot provide a valid report if analysis itself failed before
 producing one.
 
-The emitted JSON conforms to the versioned v1.0 contract
-(`schema_version: "1.0"`) formally defined in
+The emitted JSON on `main` / upcoming `v1.0.0` conforms to the versioned v1.0
+contract (`schema_version: "1.0"`) formally defined in
 [`docs/schemas/report-v1.schema.json`](schemas/report-v1.schema.json).
 
 ## Docker checks on trusted branches or internal PRs

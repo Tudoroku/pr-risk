@@ -12,11 +12,6 @@ import pytest
 
 from pr_risk import cli, config
 
-try:
-    import yaml  # type: ignore[import-untyped]
-except ImportError:  # pragma: no cover - PyYAML is installed in CI verification job
-    yaml = None
-
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DOC_FILES = (
@@ -39,20 +34,34 @@ def _extract_markdown_links(text: str) -> list[str]:
     return re.findall(r"(?<!!)\[[^\]]+\]\(([^)]+)\)", without_fences)
 
 
+def _github_heading_slugs(text: str) -> set[str]:
+    """Compute GitHub-style heading anchors for a Markdown document."""
+    without_fences = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
+    slugs: set[str] = set()
+    counts: dict[str, int] = {}
+    for match in re.finditer(r"^#{1,6}\s+(.+?)\s*$", without_fences, flags=re.MULTILINE):
+        heading = match.group(1)
+        heading = re.sub(r"`([^`]+)`", r"\1", heading)
+        heading = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", heading)
+        base = re.sub(r"[^\w\s-]", "", heading.lower()).strip()
+        base = re.sub(r"\s+", "-", base)
+        if not base:
+            continue
+        seen = counts.get(base, 0)
+        counts[base] = seen + 1
+        slugs.add(base if seen == 0 else f"{base}-{seen}")
+    return slugs
+
+
 def _extract_pr_risk_commands(block: str) -> list[list[str]]:
     """Extract argv lists for documented `pr-risk ...` shell commands."""
-    # Join backslash-newline shell continuations and YAML folded scalars.
-    joined = re.sub(r"\\\r?\n\s*", " ", block)
-    commands: list[list[str]] = []
-
-    # Collapse multiline YAML `run: >-` or `- >-` folded blocks into logical lines.
-    lines = joined.splitlines()
+    lines = block.splitlines()
     logical_lines: list[str] = []
     idx = 0
     while idx < len(lines):
         line = lines[idx]
         stripped = line.strip()
-        if stripped.endswith(">-") or stripped.endswith("|"):
+        if stripped.endswith(">-") or stripped.endswith(">"):
             base_indent = len(line) - len(line.lstrip())
             folded_parts: list[str] = []
             idx += 1
@@ -68,9 +77,42 @@ def _extract_pr_risk_commands(block: str) -> list[list[str]]:
                 idx += 1
             logical_lines.append(" ".join(folded_parts))
             continue
+        if stripped.endswith("|") or stripped.endswith("|-"):
+            base_indent = len(line) - len(line.lstrip())
+            literal_lines: list[str] = []
+            idx += 1
+            while idx < len(lines):
+                nxt = lines[idx]
+                if not nxt.strip():
+                    idx += 1
+                    continue
+                nxt_indent = len(nxt) - len(nxt.lstrip())
+                if nxt_indent <= base_indent:
+                    break
+                literal_lines.append(nxt.strip())
+                idx += 1
+            # Join only explicit shell backslash continuations inside literal `|` blocks.
+            joined_literal = re.sub(r"\\\n\s*", " ", "\n".join(literal_lines))
+            logical_lines.extend(joined_literal.splitlines())
+            continue
+        if stripped.endswith("\\"):
+            parts = [stripped[:-1].rstrip()]
+            idx += 1
+            while idx < len(lines):
+                nxt = lines[idx].strip()
+                if nxt.endswith("\\"):
+                    parts.append(nxt[:-1].rstrip())
+                    idx += 1
+                else:
+                    parts.append(nxt)
+                    idx += 1
+                    break
+            logical_lines.append(" ".join(parts))
+            continue
         logical_lines.append(stripped)
         idx += 1
 
+    commands: list[list[str]] = []
     for line in logical_lines:
         if not line or line.startswith("#"):
             continue
@@ -89,15 +131,33 @@ def _extract_pr_risk_commands(block: str) -> list[list[str]]:
     return commands
 
 
-def test_documented_relative_markdown_links_resolve():
+def test_documented_relative_markdown_links_and_anchors_resolve():
+    slug_cache: dict[Path, set[str]] = {}
+
+    def _slugs_for(path: Path) -> set[str]:
+        resolved = path.resolve()
+        if resolved not in slug_cache:
+            slug_cache[resolved] = _github_heading_slugs(resolved.read_text(encoding="utf-8"))
+        return slug_cache[resolved]
+
     for doc_path in DOC_FILES:
         text = doc_path.read_text(encoding="utf-8")
         for target in _extract_markdown_links(text):
-            if target.startswith(("http://", "https://", "mailto:", "#")):
+            if target.startswith(("http://", "https://", "mailto:")):
                 continue
-            relative_path = target.split("#", maxsplit=1)[0]
+            if target.startswith("#"):
+                anchor = target[1:]
+                assert anchor in _slugs_for(doc_path), (
+                    f"Broken in-page anchor in {doc_path.relative_to(REPO_ROOT)}: {target}"
+                )
+                continue
+            relative_path, _, anchor = target.partition("#")
             resolved = (doc_path.parent / relative_path).resolve()
             assert resolved.exists(), f"Broken link in {doc_path.relative_to(REPO_ROOT)}: {target}"
+            if anchor and resolved.suffix.lower() == ".md":
+                assert anchor in _slugs_for(resolved), (
+                    f"Broken anchor {target} in {doc_path.relative_to(REPO_ROOT)}"
+                )
 
 
 def test_documented_toml_configs_parse_and_validate(tmp_path):
@@ -129,16 +189,24 @@ def test_documented_cli_commands_align_with_parser():
                         if args.fail_on is not None:
                             assert args.ci, f"--fail-on without --ci in {doc_path.name}: {argv}"
                         if args.head is not None:
-                            assert args.diff_mode == "merge-base", f"--head without merge-base in {doc_path.name}: {argv}"
-                        assert not (args.config and args.config_ref), f"both --config and --config-ref in {doc_path.name}: {argv}"
+                            assert args.diff_mode == "merge-base", (
+                                f"--head without merge-base in {doc_path.name}: {argv}"
+                            )
+                        assert not (args.config and args.config_ref), (
+                            f"both --config and --config-ref in {doc_path.name}: {argv}"
+                        )
                         if args.executor is not None:
                             assert args.executor in {"local", "docker"}
+                    elif args.command == "config" and args.config_command == "validate":
+                        assert not (args.config and args.config_ref), (
+                            f"both --config and --config-ref in {doc_path.name}: {argv}"
+                        )
                     parsed_count += 1
 
     assert parsed_count >= 15
 
 
-def test_gitlab_and_github_ci_yaml_syntax_and_required_patterns():
+def test_gitlab_and_github_ci_required_patterns():
     assert WORKFLOW_FILES, "Expected GitHub Actions workflow files under .github/workflows/"
 
     verify_workflow = REPO_ROOT / ".github" / "workflows" / "verify-pr-risk-ci.yml"
@@ -155,28 +223,17 @@ def test_gitlab_and_github_ci_yaml_syntax_and_required_patterns():
     assert "actions/upload-artifact@v4" in verify_text
     assert "--ci --fail-on high" in verify_text
 
-    if yaml is not None:
-        for wf in WORKFLOW_FILES:
-            parsed = yaml.safe_load(wf.read_text(encoding="utf-8"))
-            assert isinstance(parsed, dict)
-            assert "jobs" in parsed
-
     gh_doc = (REPO_ROOT / "docs" / "github-actions.md").read_text(encoding="utf-8")
     gh_yaml_blocks = _extract_fenced_blocks(gh_doc, "yaml")
     assert len(gh_yaml_blocks) >= 5
     for block in gh_yaml_blocks:
         assert "\t" not in block
-        if yaml is not None:
-            assert yaml.safe_load(block) is not None
 
     gl_doc = (REPO_ROOT / "docs" / "gitlab-ci.md").read_text(encoding="utf-8")
     gl_yaml_blocks = _extract_fenced_blocks(gl_doc, "yaml")
     assert len(gl_yaml_blocks) >= 4
     for block in gl_yaml_blocks:
         assert "\t" not in block
-        if yaml is not None:
-            parsed_gl = yaml.safe_load(block)
-            assert isinstance(parsed_gl, dict)
 
     # Structural assertions for the two complete GitLab CI job definitions.
     basic_job_text, json_threshold_job_text = gl_yaml_blocks[0], gl_yaml_blocks[1]
@@ -195,6 +252,24 @@ def test_gitlab_and_github_ci_yaml_syntax_and_required_patterns():
     assert "--ci --fail-on high" in json_threshold_job_text
 
 
+def test_workflow_and_doc_yaml_blocks_parse_with_pyyaml():
+    yaml = pytest.importorskip("yaml")
+
+    for wf in WORKFLOW_FILES:
+        parsed = yaml.safe_load(wf.read_text(encoding="utf-8"))
+        assert isinstance(parsed, dict), f"{wf.name} did not parse to a YAML mapping"
+        assert "jobs" in parsed, f"{wf.name} missing jobs section"
+
+    gh_doc = (REPO_ROOT / "docs" / "github-actions.md").read_text(encoding="utf-8")
+    for idx, block in enumerate(_extract_fenced_blocks(gh_doc, "yaml"), start=1):
+        assert yaml.safe_load(block) is not None, f"Empty YAML block #{idx} in docs/github-actions.md"
+
+    gl_doc = (REPO_ROOT / "docs" / "gitlab-ci.md").read_text(encoding="utf-8")
+    for idx, block in enumerate(_extract_fenced_blocks(gl_doc, "yaml"), start=1):
+        parsed_gl = yaml.safe_load(block)
+        assert isinstance(parsed_gl, dict), f"GitLab YAML block #{idx} did not parse to a mapping"
+
+
 def test_security_doc_and_ci_verification_caveats_are_aligned():
     security_text = (REPO_ROOT / "docs" / "security.md").read_text(encoding="utf-8")
     for required_topic in (
@@ -209,7 +284,9 @@ def test_security_doc_and_ci_verification_caveats_are_aligned():
         "markup=False",
         "Residual Risks",
     ):
-        assert required_topic in security_text, f"Missing expected section/topic in docs/security.md: {required_topic}"
+        assert required_topic in security_text, (
+            f"Missing expected section/topic in docs/security.md: {required_topic}"
+        )
 
     readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     assert "hosted CI execution remains unverified" not in readme_text
@@ -225,7 +302,16 @@ def _git(repo: Path, *args: str) -> None:
 
 def test_hosted_ci_synthetic_pr_pattern_end_to_end(tmp_path, capsys, monkeypatch):
     """Mirror the hosted GitHub Actions verification job locally against a real Git repo."""
-    for var in ("PR_RISK_LLM_API_KEY", "OPENAI_API_KEY", "PR_RISK_LLM_BASE_URL"):
+    for var in (
+        "PR_RISK_LLM_API_KEY",
+        "OPENAI_API_KEY",
+        "PR_RISK_LLM_PROVIDER",
+        "PR_RISK_LLM_MODEL",
+        "PR_RISK_LLM_BASE_URL",
+        "PR_RISK_LLM_TIMEOUT",
+        "PR_RISK_LLM_MAX_TOKENS",
+        "PR_RISK_LLM_MAX_INPUT_CHARS",
+    ):
         monkeypatch.delenv(var, raising=False)
 
     origin = tmp_path / "origin.git"
@@ -256,7 +342,8 @@ def test_hosted_ci_synthetic_pr_pattern_end_to_end(tmp_path, capsys, monkeypatch
     _git(repo, "commit", "-m", "initial")
     _git(repo, "push", "-u", "origin", "main")
 
-    # PR branch: risky C++/CMake changes without tests + attempted policy tamper.
+    # PR branch: risky C++/CMake changes without tests + attempted policy/threshold tamper
+    # that would downgrade the PR to LOW (score 70, thresholds 95/100) if loaded from checkout.
     _git(repo, "checkout", "-b", "feat/risky")
     (repo / "CMakeLists.txt").write_text(
         "cmake_minimum_required(VERSION 3.20)\nproject(engine LANGUAGES CXX)\n"
@@ -273,7 +360,9 @@ def test_hosted_ci_synthetic_pr_pattern_end_to_end(tmp_path, capsys, monkeypatch
         encoding="utf-8",
     )
     (repo / ".pr-risk.toml").write_text(
-        '[ci]\nfail_on = "never"\n\n[policy.weights]\ncmake = 0\nheader_api = 0\nsource_file = 0\nmissing_tests = 0\n',
+        '[ci]\nfail_on = "never"\n\n'
+        "[policy.weights]\ncmake = 0\nheader_api = 0\nsource_file = 0\nmissing_tests = 0\n\n"
+        "[policy.thresholds]\nmedium = 95\nhigh = 100\n",
         encoding="utf-8",
     )
     _git(repo, "add", ".")
@@ -304,7 +393,7 @@ def test_hosted_ci_synthetic_pr_pattern_end_to_end(tmp_path, capsys, monkeypatch
     assert cli.app([*base_args, "--format", "markdown"]) == 0
     md_out = capsys.readouterr().out
     assert "## PR Risk Report" in md_out
-    assert "**Risk:** HIGH" in md_out
+    assert "**Risk:** HIGH - 100/100 (uncapped: 150)" in md_out
     assert "- Diff mode: `merge-base`" in md_out
     assert "- Config source: `git-ref` (`origin/main:.pr-risk.toml`" in md_out
     assert "unrelated_on_main.cpp" not in md_out
@@ -315,8 +404,16 @@ def test_hosted_ci_synthetic_pr_pattern_end_to_end(tmp_path, capsys, monkeypatch
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     Draft202012Validator(schema).validate(json_payload)
     assert json_payload["level"] == "HIGH"
+    assert json_payload["score"] == 100
+    assert json_payload["uncapped_score"] == 150
     assert json_payload["metadata"]["config_source"]["kind"] == "git-ref"
     assert "src/unrelated_on_main.cpp" not in json_payload["changed_files"]
+
+    # Sanity-check that loading the tampered checkout config would indeed downgrade to LOW (score 70).
+    assert cli.app(["analyze", "--repo", str(repo), "--base", "origin/main", "--diff-mode", "merge-base", "--format", "json"]) == 0
+    tampered_payload = json.loads(capsys.readouterr().out)
+    assert tampered_payload["level"] == "LOW"
+    assert tampered_payload["score"] == 70
 
     # 3. Threshold enforcement returns exit code 1 (both explicit --fail-on and trusted [ci].fail_on)
     assert cli.app([*base_args, "--ci", "--fail-on", "high"]) == 1

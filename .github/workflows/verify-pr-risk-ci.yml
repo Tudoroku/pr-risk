@@ -113,26 +113,7 @@ jobs:
 
       - name: Validate workflow and documented CI YAML syntax
         run: |
-          python - <<'PY'
-          import re
-          from pathlib import Path
-          import yaml
-
-          for workflow in sorted(Path(".github/workflows").glob("*.yml")):
-              parsed = yaml.safe_load(workflow.read_text(encoding="utf-8"))
-              assert isinstance(parsed, dict), f"{workflow} did not parse to a YAML mapping"
-              assert "jobs" in parsed, f"{workflow} missing jobs key"
-              print(f"Valid workflow YAML: {workflow}")
-
-          for doc_path in (Path("docs/github-actions.md"), Path("docs/gitlab-ci.md")):
-              text = doc_path.read_text(encoding="utf-8")
-              blocks = re.findall(r"```yaml\r?\n(.*?)\r?\n```", text, flags=re.DOTALL)
-              assert blocks, f"No YAML blocks found in {doc_path}"
-              for idx, block in enumerate(blocks, start=1):
-                  parsed = yaml.safe_load(block)
-                  assert parsed is not None, f"Empty YAML block #{idx} in {doc_path}"
-              print(f"Valid documented YAML ({len(blocks)} blocks): {doc_path}")
-          PY
+          python -m pytest -v tests/test_ci_docs.py -k yaml
 
       - name: Create synthetic C++/CMake PR repository
         run: |
@@ -200,6 +181,10 @@ jobs:
           header_api = 0
           source_file = 0
           missing_tests = 0
+
+          [policy.thresholds]
+          medium = 95
+          high = 100
           EOF
           git -C "$SYNTH_REPO" add .
           git -C "$SYNTH_REPO" commit -m "PR changes with attempted policy tamper"
@@ -266,7 +251,8 @@ jobs:
           validator.validate(explain_report)
 
           assert report["level"] == "HIGH"
-          assert report["score"] >= 70
+          assert report["score"] == 100
+          assert report["uncapped_score"] == 150
           assert report["metadata"]["diff_mode"] == "merge-base"
           assert report["metadata"]["config_source"]["kind"] == "git-ref"
           assert report["metadata"]["config_source"]["location"] == "origin/main:.pr-risk.toml"
@@ -306,8 +292,8 @@ jobs:
           path: pr-risk-synthetic.json
           if-no-files-found: error
 
-      - name: Verify threshold exit code, trusted [ci].fail_on, and artifact upload
-        if: always()
+      - name: Verify threshold exit code, pipefail, trusted [ci].fail_on, and artifact upload
+        if: "!cancelled()"
         env:
           THRESHOLD_OUTCOME: ${{ steps.threshold_check.outcome }}
           THRESHOLD_EXIT_CODE: ${{ steps.threshold_check.outputs.exit_code }}
@@ -318,13 +304,21 @@ jobs:
           test "$UPLOAD_OUTCOME" = "success"
           test -s pr-risk-synthetic.json
 
-          # Also verify --ci without --fail-on uses trusted origin/main [ci].fail_on = "high"
+          # Verify --ci without --fail-on uses trusted origin/main [ci].fail_on = "high"
           # and ignores the PR branch's tampered fail_on = "never".
           set +e
           pr-risk analyze --repo "$RUNNER_TEMP/synthetic-cpp-repo" \
             --base origin/main --diff-mode merge-base --config-ref origin/main \
             --ci >/dev/null
           trusted_ci_rc=$?
+
+          # Verify shell: bash pipefail preserves exit code 1 through `| tee`.
+          pr-risk analyze --repo "$RUNNER_TEMP/synthetic-cpp-repo" \
+            --base origin/main --diff-mode merge-base --config-ref origin/main \
+            --format markdown --ci --fail-on high | tee "$RUNNER_TEMP/piped-summary.md" >/dev/null
+          piped_rc=$?
           set -e
           test "$trusted_ci_rc" -eq 1
-          echo "Verified threshold failure (exit 1), trusted [ci].fail_on enforcement, and artifact upload"
+          test "$piped_rc" -eq 1
+          test -s "$RUNNER_TEMP/piped-summary.md"
+          echo "Verified threshold failure (exit 1), pipefail through tee, trusted [ci].fail_on, and artifact upload"

@@ -67,12 +67,15 @@ thresholds, set `[ci].fail_on = "never"`, or inject malicious `[commands]`.
 In CI, always enforce policy from a trusted source:
 
 - **`--config-ref <trusted-ref>`** (recommended in CI, e.g.,
-  `--config-ref "origin/${{ github.base_ref }}"`):
+  `--config-ref "$BASE_REF"` with `BASE_REF: origin/${{ github.base_ref }}`
+  passed via `env:`):
   - Resolves `<trusted-ref>` to a commit SHA and verifies via
-    `git ls-tree -z` that `.pr-risk.toml` is a regular Git `blob` (rejecting
-    symlinks, directories, or submodules).
-  - Reads the file bytes directly via `git show <sha>:.pr-risk.toml` without
-    touching the PR working tree.
+    `git ls-tree -z` that `.pr-risk.toml` is a Git `blob` object (rejecting
+    directories/`tree` entries and submodules/`commit` entries).
+  - Reads the raw blob bytes directly via `git show <sha>:.pr-risk.toml`
+    without touching the PR working tree or following filesystem symlinks (a
+    committed Git symlink entry `120000 blob` yields only its target path text,
+    which fails TOML parsing rather than traversing the host filesystem).
   - Records `config_source` (`kind: "git-ref"`, `location`, `commit_sha`) in
     JSON, Markdown, and terminal reports for auditability.
   - If `.pr-risk.toml` does not exist on `<trusted-ref>`, `pr-risk` uses
@@ -97,7 +100,7 @@ In CI, always enforce policy from a trusted source:
   `--run-checks` verifies that the checked-out `HEAD` matches the analyzed
   `head_sha` and that there are no uncommitted tracked modifications before
   running any configured command.
-- **Read-only/safe ergonomics subcommands:**
+- **Safe ergonomics subcommands (no build/command execution):**
   - `pr-risk init` inspects `CMakePresets.json` / `CMakeUserPresets.json`
     purely as JSON and writes `.pr-risk.toml` with commented-out `[commands]`
     entries; it never executes CMake or shell commands.
@@ -168,9 +171,11 @@ and trusted branches/PRs. Never enable `--run-checks` on untrusted fork PRs or
 
 AI summaries are **off by default**, require installing the optional
 `pr-risk[llm]` extra (`httpx>=0.27`), and are isolated to `llm_provider.py` and
-`llm_summary.py` (imported lazily only when `--explain` is passed). Core
-deterministic scoring, diff/patch analysis, recommendations, and runners have
-zero LLM imports.
+`llm_summary.py`. `llm_summary.py` is imported lazily only when `--explain` is
+passed; `pr-risk doctor` also lazily imports
+`llm_provider.check_provider_readiness()` for offline environment inspection
+without importing `httpx` or making network calls. Core deterministic scoring,
+diff/patch analysis, recommendations, and runners have zero LLM imports.
 
 ### Data Minimization (Primary Privacy Control)
 
@@ -235,8 +240,13 @@ execution items).
     `Content-Length` and streamed bytes) and maximum extracted content size of
     `16,000` characters.
 - **Strict JSON & evidence-ID validation (`llm_summary.py`):**
-  - Rejects unpaired UTF-16 surrogates, non-object JSON, missing/empty fields,
-    and oversized arrays/strings.
+  - Rejects unpaired UTF-16 surrogates, non-object JSON, missing/empty required
+    fields, and oversized arrays (`>10` items per claim list, `>10`
+    `evidence_ids` per claim, `>60` `referenced_evidence_ids`). Individual
+    oversized string fields (`executive_summary > 1,200` chars, claim
+    `text > 400` chars) are stripped of control/BiDi sequences and truncated
+    with `"..."` (after `llm_provider.py` rejects HTTP message content
+    exceeding `16,000` chars).
   - Validates every cited ID across the full list before enforcing length caps;
     any fabricated or unknown evidence ID causes the entire advisory response to
     be rejected.
