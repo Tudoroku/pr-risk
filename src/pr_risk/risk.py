@@ -38,10 +38,10 @@ _API_SIGNAL_PREFIX = "API-like header change detected in "
 
 @dataclass(frozen=True)
 class RiskWeights:
-    cmake: int = 25
-    header_api: int = 25
+    cmake: int = 15
+    header_api: int = 20
     source_file: int = 5
-    missing_tests: int = 25
+    missing_tests: int = 10
     build_failure: int = 30
     test_failure: int = 25
     build_timeout: int = 20

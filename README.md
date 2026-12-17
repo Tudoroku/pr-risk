@@ -378,16 +378,16 @@ Security warning: `--run-checks` executes repository-configured commands using t
 
 Do not use `--run-checks` on untrusted PRs/MRs, including forks: their checkout can supply arbitrary commands through `.pr-risk.toml`. Docker does not make untrusted commands safe.
 
-### Team risk policies in v0.8.0
+### Team risk policies in v0.8.0 (calibrated defaults in v0.9.1)
 
-Add policy settings to `.pr-risk.toml` in the analyzed checkout. Every setting is optional and omitted values keep the defaults shown below.
+Add policy settings to `.pr-risk.toml` in the analyzed checkout. Every setting is optional and omitted values keep the `v0.9.1` empirically calibrated defaults shown below (see [`BENCHMARKS.md`](BENCHMARKS.md) for the calibration study, held-out evaluation, and limitations).
 
 ```toml
 [policy.weights]
-cmake = 25
-header_api = 25
+cmake = 15
+header_api = 20
 source_file = 5
-missing_tests = 25
+missing_tests = 10
 build_failure = 30
 test_failure = 25
 build_timeout = 20
@@ -494,7 +494,7 @@ Changed Files
 | Total churn          |   145 |
 | Binary files changed |     0 |
 +----------------------+-------+
-Risk score: 100/100 (uncapped: 160)
+Risk score: 100/100 (uncapped: 130)
 Risk level: HIGH
 Recommendation:
 - Require senior review.
@@ -510,12 +510,12 @@ Reasons:
 - API-like header changes detected
 - Large diff: 145 changed lines
 Evidence:
-- [CMAKE-001] (+25, deterministic) Build system files changed (CMakeLists.txt) [CMakeLists.txt]
-- [API-001] (+25, deterministic) Header/API files changed (include/widget.hpp) [include/widget.hpp]
+- [CMAKE-001] (+15, deterministic) Build system files changed (CMakeLists.txt) [CMakeLists.txt]
+- [API-001] (+20, deterministic) Header/API files changed (include/widget.hpp) [include/widget.hpp]
 - [SRC-001] (+5, deterministic) Source implementation files changed (src/widget.cpp) [src/widget.cpp]
 - [DIR-001] (+10, deterministic) Production code changed (src/widget.cpp) [src/widget.cpp]
 - [DIR-002] (+10, deterministic) Public API directory changed (include/widget.hpp) [include/widget.hpp]
-- [TEST-001] (+25, heuristic) No test files changed
+- [TEST-001] (+10, heuristic) No test files changed
 - [CMAKE-002] (observation, heuristic) CMake patch signal: Link dependencies changed (target_link_libraries) [CMakeLists.txt (new:12)]
 - [CMAKE-003] (+15, heuristic) CMake patch signals detected: Link dependencies changed (refs: CMAKE-002)
 - [CMAKE-004] (+20, heuristic) Build/link/package configuration changed: Link dependencies changed (refs: CMAKE-002)
@@ -702,7 +702,7 @@ Example:
 {
   "schema_version": "1.0",
   "score": 100,
-  "uncapped_score": 160,
+  "uncapped_score": 130,
   "level": "HIGH",
   "recommendation": "require_senior_review",
   "changed_files": ["CMakeLists.txt", "include/widget.hpp", "src/widget.cpp"],
@@ -736,7 +736,7 @@ Example:
       "old_lines": [],
       "new_lines": [],
       "observation": "Build system files changed (CMakeLists.txt)",
-      "points": 25,
+      "points": 15,
       "confidence": "deterministic",
       "related_ids": []
     },
@@ -750,7 +750,7 @@ Example:
       "old_lines": [],
       "new_lines": [],
       "observation": "Header/API files changed (include/widget.hpp)",
-      "points": 25,
+      "points": 20,
       "confidence": "deterministic",
       "related_ids": []
     },
@@ -806,7 +806,7 @@ Example:
       "old_lines": [],
       "new_lines": [],
       "observation": "No test files changed",
-      "points": 25,
+      "points": 10,
       "confidence": "heuristic",
       "related_ids": []
     },

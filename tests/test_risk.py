@@ -137,8 +137,8 @@ def test_cmake_header_and_source_files_add_expected_score():
         ]
     )
 
-    assert result.score == 80
-    assert result.level == "HIGH"
+    assert result.score == 65
+    assert result.level == "MEDIUM"
     assert result.reasons == [
         "Build system files changed",
         "Header/API files changed",
@@ -151,8 +151,8 @@ def test_cmake_header_and_source_files_add_expected_score():
 def test_build_system_files_add_expected_reason():
     result = calculate_risk(["src/CMakeLists.txt", "cmake/toolchain.cmake", "tests/build.py"])
 
-    assert result.score == 45
-    assert result.level == "MEDIUM"
+    assert result.score == 35
+    assert result.level == "LOW"
     assert result.reasons == [
         "Build system files changed",
         "Production code changed",
@@ -171,7 +171,7 @@ def test_header_api_files_add_expected_reason():
         ]
     )
 
-    assert result.score == 35
+    assert result.score == 30
     assert result.level == "LOW"
     assert result.reasons == [
         "Header/API files changed",
@@ -219,11 +219,11 @@ def test_source_file_score_is_capped_at_25():
     ]
 
 
-def test_no_test_files_changed_adds_25_points():
+def test_no_test_files_changed_adds_10_points():
     result = calculate_risk(["src/widget.cpp"])
 
-    assert result.score == 40
-    assert result.level == "MEDIUM"
+    assert result.score == 25
+    assert result.level == "LOW"
     assert result.reasons == [
         "Source implementation files changed",
         "Production code changed",
@@ -476,10 +476,10 @@ def test_test_suffixes_count_as_test_file_changes():
         ("src/widget_test.cc", 15, "LOW", ["Source implementation files changed", "Production code changed"]),
         ("src/widget_test.cpp", 15, "LOW", ["Source implementation files changed", "Production code changed"]),
         ("src/widget_test.cxx", 15, "LOW", ["Source implementation files changed", "Production code changed"]),
-        ("include/widget_test.h", 35, "LOW", ["Header/API files changed", "Public API directory changed"]),
-        ("include/widget_test.hpp", 35, "LOW", ["Header/API files changed", "Public API directory changed"]),
-        ("include/widget_test.hh", 35, "LOW", ["Header/API files changed", "Public API directory changed"]),
-        ("include/widget_test.hxx", 35, "LOW", ["Header/API files changed", "Public API directory changed"]),
+        ("include/widget_test.h", 30, "LOW", ["Header/API files changed", "Public API directory changed"]),
+        ("include/widget_test.hpp", 30, "LOW", ["Header/API files changed", "Public API directory changed"]),
+        ("include/widget_test.hh", 30, "LOW", ["Header/API files changed", "Public API directory changed"]),
+        ("include/widget_test.hxx", 30, "LOW", ["Header/API files changed", "Public API directory changed"]),
         ("tools/widget_test.py", 0, "LOW", ["Only low-risk files changed"]),
     ]
 
@@ -495,7 +495,7 @@ def test_test_suffixes_count_as_test_file_changes():
 def test_singular_test_directory_does_not_count_as_test_file_change():
     result = calculate_risk(["test/widget.cpp"])
 
-    assert result.score == 30
+    assert result.score == 15
     assert result.level == "LOW"
     assert result.reasons == [
         "Source implementation files changed",
@@ -984,18 +984,18 @@ def test_evidence_items_separate_scoring_from_observations_and_expose_uncapped_s
 
     assert first == second
     assert first.score == 100
-    # Uncapped: cmake(25) + header(25) + src(5) + dir_src(10) + dir_inc(10) + missing_tests(25)
-    #           + cmake_patch(15) + sensitive_cmake(20) + api_patch(15) + large_diff(20) + many_files(15) + build_fail(30) = 215
-    assert first.uncapped_score == 215
-    assert sum(item.points for item in first.evidence) == 215
-    assert sum(item.points for item in first.evidence if item.kind == "scoring") == 215
+    # Uncapped: cmake(15) + header(20) + src(5) + dir_src(10) + dir_inc(10) + missing_tests(10)
+    #           + cmake_patch(15) + sensitive_cmake(20) + api_patch(15) + large_diff(20) + many_files(15) + build_fail(30) = 185
+    assert first.uncapped_score == 185
+    assert sum(item.points for item in first.evidence) == 185
+    assert sum(item.points for item in first.evidence if item.kind == "scoring") == 185
     assert all(item.points == 0 for item in first.evidence if item.kind == "observation")
 
     by_id = {item.id: item for item in first.evidence}
     assert by_id["CMAKE-001"].kind == "scoring"
     assert by_id["CMAKE-001"].rule == "cmake_files_changed"
     assert by_id["CMAKE-001"].file == "CMakeLists.txt"
-    assert by_id["CMAKE-001"].points == 25
+    assert by_id["CMAKE-001"].points == 15
     assert by_id["CMAKE-001"].confidence == "deterministic"
 
     # CMake observations carry old/new line references and 0 points; scoring items reference them
@@ -1132,10 +1132,10 @@ def test_renamed_source_file_is_not_double_counted_when_file_changes_provided():
         file_changes=changes,
     )
 
-    # 1 logical source file (+5) + src/ dir (+10) + missing_tests (+25) = 40 (not 45)
-    assert result.score == 40
-    assert result.uncapped_score == 40
-    assert result.level == "MEDIUM"
+    # 1 logical source file (+5) + src/ dir (+10) + missing_tests (+10) = 25 (not 30)
+    assert result.score == 25
+    assert result.uncapped_score == 25
+    assert result.level == "LOW"
     src_evidence = [item for item in result.evidence if item.rule == "source_files_changed"]
     assert len(src_evidence) == 1
     assert src_evidence[0].points == 5
@@ -1155,11 +1155,11 @@ def test_deleting_test_file_does_not_waive_missing_tests():
         file_changes=changes,
     )
 
-    # 2 source files (+10) + src/ dir (+10) + missing_tests (+25) = 45
-    assert result.score == 45
-    assert result.level == "MEDIUM"
+    # 2 source files (+10) + src/ dir (+10) + missing_tests (+10) = 30
+    assert result.score == 30
+    assert result.level == "LOW"
     assert "No test files changed" in result.reasons
-    assert any(item.rule == "missing_tests" and item.points == 25 for item in result.evidence)
+    assert any(item.rule == "missing_tests" and item.points == 10 for item in result.evidence)
     assert sum(item.points for item in result.evidence) == result.uncapped_score
 
 
@@ -1170,8 +1170,8 @@ def test_renaming_test_file_out_of_tests_does_not_waive_missing_tests():
         file_changes=changes,
     )
 
-    # 1 logical source file (+5) + missing_tests (+25) = 30
-    assert result.score == 30
+    # 1 logical source file (+5) + missing_tests (+10) = 15
+    assert result.score == 15
     assert "No test files changed" in result.reasons
     assert sum(item.points for item in result.evidence) == result.uncapped_score
 
@@ -1327,3 +1327,42 @@ def test_copy_status_test_file_waiver_semantics():
     )
     assert "No test files changed" in copy_from_test_to_docs.reasons
     assert sum(item.points for item in copy_from_test_to_docs.evidence) == copy_from_test_to_docs.uncapped_score
+
+
+def test_v091_calibrated_defaults_ranking_and_thresholds():
+    # Frozen v0.9.1 calibrated defaults (see BENCHMARKS.md)
+    assert RiskWeights() == RiskWeights(
+        cmake=15,
+        header_api=20,
+        source_file=5,
+        missing_tests=10,
+        build_failure=30,
+        test_failure=25,
+        build_timeout=20,
+        test_timeout=20,
+    )
+    assert RiskThresholds() == RiskThresholds(medium=40, high=70)
+    assert RiskLimits() == RiskLimits(max_source_score=25)
+
+    # Trivial CMake edit without patch signals stays LOW (15 + 10 = 25);
+    # adding a CMake patch signal elevates it to MEDIUM (40).
+    trivial_cmake = calculate_risk(["CMakeLists.txt"])
+    assert (trivial_cmake.score, trivial_cmake.level) == (25, "LOW")
+
+    cmake_with_signal = calculate_risk(
+        ["CMakeLists.txt"],
+        cmake_signals=["Compile definitions changed"],
+    )
+    assert (cmake_with_signal.score, cmake_with_signal.level) == (40, "MEDIUM")
+
+    # Untested public header edit stays MEDIUM (20 + 10 + 10 = 40),
+    # while a tested public header API change ranks strictly higher (20 + 5 + 10 + 15 = 50).
+    trivial_header = calculate_risk(["include/widget.hpp"])
+    assert (trivial_header.score, trivial_header.level) == (40, "MEDIUM")
+
+    tested_api_change = calculate_risk(
+        ["include/widget.hpp", "tests/test_widget.cpp"],
+        api_signals=["API-like header change detected in include/widget.hpp"],
+    )
+    assert (tested_api_change.score, tested_api_change.level) == (50, "MEDIUM")
+    assert tested_api_change.score > trivial_header.score

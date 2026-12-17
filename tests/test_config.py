@@ -23,7 +23,7 @@ def test_load_policy_defaults(tmp_path, contents):
         _write_config(tmp_path, contents)
 
     assert load_policy(tmp_path) == RiskPolicy(
-        weights=RiskWeights(25, 25, 5, 25, 30, 25, 20, 20),
+        weights=RiskWeights(15, 20, 5, 10, 30, 25, 20, 20),
         thresholds=RiskThresholds(40, 70),
         limits=RiskLimits(25),
     )

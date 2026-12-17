@@ -252,7 +252,7 @@ jobs:
 
           assert report["level"] == "HIGH"
           assert report["score"] == 100
-          assert report["uncapped_score"] == 150
+          assert report["uncapped_score"] == 120
           assert report["metadata"]["diff_mode"] == "merge-base"
           assert report["metadata"]["config_source"]["kind"] == "git-ref"
           assert report["metadata"]["config_source"]["location"] == "origin/main:.pr-risk.toml"

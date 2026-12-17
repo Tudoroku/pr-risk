@@ -849,9 +849,9 @@ def test_analyze_run_checks_json_no_commands_configured(monkeypatch, capsys):
     captured = capsys.readouterr()
     output = json.loads(captured.out)
     assert exit_code == 0
-    assert output["score"] == 40
-    assert output["level"] == "MEDIUM"
-    assert output["recommendation"] == "careful_review"
+    assert output["score"] == 25
+    assert output["level"] == "LOW"
+    assert output["recommendation"] == "normal_review"
     assert output["reasons"] == [
         "Source implementation files changed",
         "Production code changed",
@@ -934,8 +934,8 @@ def test_analyze_run_checks_failed_build_changes_json_risk(monkeypatch, capsys):
     output = json.loads(captured.out)
     assert exit_code == 0
     assert captured.err == ""
-    assert output["score"] == 70
-    assert output["level"] == "HIGH"
+    assert output["score"] == 55
+    assert output["level"] == "MEDIUM"
     assert output["recommendation"] == "do_not_merge_until_build_passes"
     assert "Build failed" in output["reasons"]
     assert output["execution"]["build"]["exit_code"] == 1
@@ -977,7 +977,7 @@ def test_analyze_run_checks_json_build_timeout_skips_test(monkeypatch, capsys):
     captured = capsys.readouterr()
     output = json.loads(captured.out)
     assert exit_code == 0
-    assert output["score"] == 60
+    assert output["score"] == 45
     assert output["level"] == "MEDIUM"
     assert output["recommendation"] == "investigate_execution_timeout"
     assert "Build command timed out" in output["reasons"]
@@ -1024,7 +1024,7 @@ def test_analyze_run_checks_json_test_fails(monkeypatch, capsys):
     captured = capsys.readouterr()
     output = json.loads(captured.out)
     assert exit_code == 0
-    assert output["score"] == 65
+    assert output["score"] == 50
     assert output["level"] == "MEDIUM"
     assert output["recommendation"] == "do_not_merge_until_tests_pass"
     assert "Tests failed" in output["reasons"]
@@ -1064,7 +1064,7 @@ def test_analyze_run_checks_json_test_times_out(monkeypatch, capsys):
     captured = capsys.readouterr()
     output = json.loads(captured.out)
     assert exit_code == 0
-    assert output["score"] == 60
+    assert output["score"] == 45
     assert output["level"] == "MEDIUM"
     assert "Test command timed out" in output["reasons"]
     assert output["execution"]["test"] == {
@@ -1196,8 +1196,8 @@ def test_analyze_run_checks_failed_build_text_report_uses_execution_aware_risk(m
     assert exit_code == 0
     assert len(calls) == 1
     received_risk, received_execution_result = calls[0]
-    assert received_risk.score == 70
-    assert received_risk.level == "HIGH"
+    assert received_risk.score == 55
+    assert received_risk.level == "MEDIUM"
     assert "Build failed" in received_risk.reasons
     assert received_execution_result == execution_result
 
@@ -1378,11 +1378,11 @@ def test_analyze_applies_policy_in_all_formats_without_running_checks(
 
 
 @pytest.mark.parametrize("configured_gate, override, high, status, level", [
-    ("high", None, 40, 1, "HIGH"),
-    ("high", None, 50, 0, "MEDIUM"),
-    ("high", "medium", 50, 1, "MEDIUM"),
-    ("high", "never", 40, 0, "HIGH"),
-    (None, None, 40, 0, "HIGH"),
+    ("high", None, 25, 1, "HIGH"),
+    ("high", None, 35, 0, "MEDIUM"),
+    ("high", "medium", 35, 1, "MEDIUM"),
+    ("high", "never", 25, 0, "HIGH"),
+    (None, None, 25, 0, "HIGH"),
 ])
 def test_analyze_ci_gate_uses_policy_level_and_existing_precedence(
     monkeypatch, tmp_path, capsys, configured_gate, override, high, status, level,
@@ -1405,7 +1405,7 @@ def test_analyze_ci_gate_uses_policy_level_and_existing_precedence(
     captured = capsys.readouterr()
     assert captured.err == ""
     payload = json.loads(captured.out)
-    assert (payload["score"], payload["level"]) == (40, level)
+    assert (payload["score"], payload["level"]) == (25, level)
     assert payload["execution"] == {"run": False}
 
 
@@ -1519,7 +1519,7 @@ def test_analyze_execution_penalties_use_policy(
     assert "private stdout" not in captured.out
     assert "private stderr" not in captured.out
     payload = json.loads(captured.out)
-    assert payload["score"] == 40 + penalty
+    assert payload["score"] == 25 + penalty
     assert payload["reasons"] == [
         "Source implementation files changed", "Production code changed", "No test files changed", reason,
     ]
@@ -1924,7 +1924,7 @@ def test_analyze_rename_public_header_to_docs_does_not_conceal_risk(tmp_path, ca
     assert "Only documentation files changed" not in payload["reasons"]
     assert "Header/API files changed" in payload["reasons"]
     assert "Public API directory changed" in payload["reasons"]
-    assert payload["score"] >= 60
+    assert payload["score"] >= 40
     assert payload["level"] in {"MEDIUM", "HIGH"}
 
 
@@ -2658,7 +2658,7 @@ def test_analyze_end_to_end_rename_cpp_and_delete_test_and_deleted_cmake_header(
     assert cli.app(["analyze", "--repo", str(repo), "--base", "main", "--diff-mode", "merge-base", "--format", "json"]) == 0
     del_test_payload = json.loads(capsys.readouterr().out)
     assert "No test files changed" in del_test_payload["reasons"]
-    assert any(e["rule"] == "missing_tests" and e["points"] == 25 for e in del_test_payload["evidence"])
+    assert any(e["rule"] == "missing_tests" and e["points"] == 10 for e in del_test_payload["evidence"])
     assert del_test_payload["uncapped_score"] == sum(e["points"] for e in del_test_payload["evidence"])
 
     # Branch 3: deleted CMakeLists.txt and include/api.hpp emit removed-line patch signals
