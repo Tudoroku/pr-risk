@@ -946,6 +946,44 @@ Example:
 - Not ABI analysis.
 - Does not prove breaking changes.
 
+## Sample C++/CMake Demo Repository
+
+Want to try `pr-risk` on a real C++17/CMake project without setting up your own repository? Clone the companion demonstration repository at [`Tudoroku/pr-risk-cpp-demo`](https://github.com/Tudoroku/pr-risk-cpp-demo).
+
+It provides a minimal CMake/CTest library (`mathlib`), a trusted `.pr-risk.toml` policy, GitHub Actions CI checks, and 5 reproducible PR/branch scenarios spanning `LOW`, `MEDIUM`, and `HIGH` risk:
+
+| # | Branch & Demo PR | Scenario | Verified Result (`--config-ref origin/main`) |
+| --- | --- | --- | --- |
+| 1 | [`scenario/1-docs-only`](https://github.com/Tudoroku/pr-risk-cpp-demo/pull/1) | Docs-only update (`docs/overview.md`) | `0/100` (`LOW`, `normal_review`) |
+| 2 | [`scenario/2-routine-impl-with-tests`](https://github.com/Tudoroku/pr-risk-cpp-demo/pull/2) | Routine `src/` fix with matching `tests/` update | `20/100` (`LOW`, `normal_review`) |
+| 3 | [`scenario/3-public-header-api-no-tests`](https://github.com/Tudoroku/pr-risk-cpp-demo/pull/3) | Public header API additions in `include/` without tests | `90/100` (`HIGH`, `require_senior_review`, CI exit `1`) |
+| 4 | [`scenario/4-cmake-dependency-change`](https://github.com/Tudoroku/pr-risk-cpp-demo/pull/4) | `CMakeLists.txt` package, link, and compile-definition changes with tests | `65/100` (`MEDIUM`, `careful_review`) |
+| 5 | [`scenario/5-failing-check-and-policy-tamper`](https://github.com/Tudoroku/pr-risk-cpp-demo/pull/5) | Intentional build failure + `.pr-risk.toml` tampering attempt | `40/100` (`MEDIUM`) static; `70/100` (`HIGH`, `do_not_merge_until_build_passes`, CI exit `1`) with `--run-checks` |
+
+Quick walkthrough:
+
+```bash
+git clone https://github.com/Tudoroku/pr-risk-cpp-demo.git
+cd pr-risk-cpp-demo
+git fetch --all
+
+# Validate the trusted policy on origin/main
+pr-risk config validate --repo . --config-ref origin/main
+
+# Inspect a HIGH-risk public header change without tests (90/100, CI exit 1)
+pr-risk analyze --repo . --base origin/main --head origin/scenario/3-public-header-api-no-tests --diff-mode merge-base --config-ref origin/main --format markdown --ci
+
+# Inspect a MEDIUM-risk CMake dependency change as schema v1.0 JSON (65/100)
+pr-risk analyze --repo . --base origin/main --head origin/scenario/4-cmake-dependency-change --diff-mode merge-base --config-ref origin/main --format json
+
+# Compare tampered checkout config vs. trusted --config-ref origin/main on Scenario 5
+git checkout scenario/5-failing-check-and-policy-tamper
+pr-risk analyze --repo . --base origin/main --diff-mode merge-base --run-checks --ci                       # untrusted checkout config: 10/100 (LOW), exit 0
+pr-risk analyze --repo . --base origin/main --diff-mode merge-base --config-ref origin/main --run-checks --ci  # trusted config (requires CMake): 70/100 (HIGH), exit 1
+```
+
+See the full scenario walkthrough and verified outputs in [`Tudoroku/pr-risk-cpp-demo`](https://github.com/Tudoroku/pr-risk-cpp-demo#readme).
+
 ## Roadmap
 
 - `v0.8.1` = Reliability & Trust (trusted config sources, merge-base mode, hardened Git/patch parsing, cross-platform CI, packaging & releases)
