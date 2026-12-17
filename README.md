@@ -18,7 +18,70 @@ The current version is v0.9.0.
 - Trusted configuration sources (`--config` / `--config-ref`) independent of the PR checkout.
 - Explicit merge-base comparison mode (`--diff-mode merge-base`, `--head`) alongside local working-tree analysis.
 - Structured deterministic `evidence` items with stable IDs and `uncapped_score` accounting across text, Markdown, and JSON reports.
+- Formal versioned JSON Schema (`schema_version: "1.0"`, [`docs/schemas/report-v1.schema.json`](docs/schemas/report-v1.schema.json)) and hardened untrusted content rendering across Markdown, terminal text, and JSON ([Security & Threat Model](docs/security.md)).
+- Developer ergonomics subcommands: `pr-risk init`, `pr-risk config validate`, and `pr-risk doctor`.
 - Optional, non-authoritative AI evidence summaries (`--explain`) via an isolated `pr-risk[llm]` extra that degrades gracefully without affecting deterministic scoring or CI status.
+
+## Quickstart
+
+Get started on a C++/CMake repository in a few commands:
+
+### 1. Install `pr-risk`
+
+```bash
+pip install "git+https://github.com/Tudoroku/pr-risk.git@v0.9.0"
+```
+
+*(For local development from this repository, run `pip install -e ".[dev]"`. Add the `[llm]` extra only if you plan to use optional `--explain` summaries.)*
+
+### 2. Check your environment (`pr-risk doctor`)
+
+```bash
+pr-risk doctor --repo .
+```
+
+`pr-risk doctor` verifies required prerequisites (Python `>=3.11`, `git`, and a healthy Git working tree) and reports optional readiness for Docker (`--executor docker`) and LLM explanations (`--explain`) without printing secret values or executing build/test commands.
+
+### 3. Generate and validate `.pr-risk.toml` (`pr-risk init` & `config validate`)
+
+```bash
+pr-risk init --repo .
+pr-risk config validate --repo .
+```
+
+`pr-risk init` safely inspects `CMakePresets.json` / `CMakeUserPresets.json` (pure JSON parsing, no commands executed) and writes a commented starter `.pr-risk.toml` with `[commands]` commented out until you review them. Pass `--force` to overwrite an existing file.
+
+`pr-risk config validate` checks TOML syntax, section/key allowlists, `[policy]` ranges, `[execution]`, `[docker]`, and `[ci]` settings. In CI, validate directly from a trusted ref with:
+
+```bash
+pr-risk config validate --repo . --config-ref origin/main
+```
+
+### 4. Run risk analysis locally and in CI
+
+Analyze uncommitted/branch changes against `main` locally:
+
+```bash
+pr-risk analyze --repo . --base main
+```
+
+Analyze strictly PR-introduced commits in CI using a trusted base-branch policy, Markdown output, and a CI risk gate:
+
+```bash
+pr-risk analyze --repo . --base origin/main --diff-mode merge-base --config-ref origin/main --format markdown --ci --fail-on high
+```
+
+Emit schema-validated JSON (`schema_version: "1.0"`, see [`docs/schemas/report-v1.schema.json`](docs/schemas/report-v1.schema.json)):
+
+```bash
+pr-risk analyze --repo . --base origin/main --diff-mode merge-base --config-ref origin/main --format json > pr-risk.json
+```
+
+**Next steps:**
+- [GitHub Actions integration guide](docs/github-actions.md) (verified on hosted GitHub Actions runners)
+- [GitLab CI integration guide](docs/gitlab-ci.md) (syntax- and behavior-verified)
+- [Security & Threat Model](docs/security.md) (fork PRs, `pull_request_target`, `--config-ref`, Docker mounts, `--explain`, and report rendering defenses)
+- [Troubleshooting](#troubleshooting)
 
 ## Current Risk Signals
 
@@ -142,8 +205,8 @@ workdir = "/workspace"
 - `git_diff.py`, `diff_stats.py`, `patch.py`: Git diff, numstat, and unified patch extraction.
 - `cmake_analysis.py`, `api_change.py`: heuristic CMake and header/API patch signal detection.
 - `risk.py`, `recommendation.py`: deterministic risk scoring, structured `EvidenceItem` generation, and merge/review recommendation policy.
-- `config.py`, `runner.py`, `docker_runner.py`: `.pr-risk.toml` loading/validation and optional local/Docker check execution.
-- `report.py`, `markdown_report.py`: terminal text and Markdown report rendering.
+- `config.py`, `init_config.py`, `doctor.py`, `runner.py`, `docker_runner.py`: `.pr-risk.toml` loading/validation, starter config generation (`init`), environment diagnostics (`doctor`), and optional local/Docker check execution.
+- `report.py`, `markdown_report.py`: hardened terminal text and Markdown report rendering.
 - `llm_provider.py`, `llm_summary.py`: optional, isolated LLM provider adapter and advisory evidence-summary contract (only imported when `--explain` is passed).
 
 ## Installation
@@ -181,6 +244,10 @@ python -m pytest
 ## Running the CLI
 
 ```bash
+pr-risk doctor --repo .
+pr-risk init --repo .
+pr-risk config validate --repo .
+pr-risk config validate --repo . --config-ref origin/main
 pr-risk analyze --repo . --base main
 pr-risk analyze --repo . --base origin/main --diff-mode merge-base --config-ref origin/main
 pr-risk analyze --repo . --base main --format json
@@ -273,11 +340,11 @@ Threshold priority is CLI `--fail-on`, then `[ci].fail_on` in `.pr-risk.toml`, t
 
 Reaching the threshold returns exit code `1`; argument validation errors return `2`. Failed configured checks affect risk scoring and only fail CI when the final risk reaches the selected threshold. Tool/configuration failures follow separate error paths; see the guides for details.
 
-See the [GitHub Actions guide](docs/github-actions.md) for PR workflows with Markdown step summaries, JSON artifacts, CI fail thresholds, and trusted Docker execution checks.
+See the [GitHub Actions guide](docs/github-actions.md) for PR workflows with Markdown step summaries, JSON artifacts, CI fail thresholds, and trusted Docker execution checks. Documented GitHub Actions workflow patterns (`--diff-mode merge-base`, `--config-ref`, `GITHUB_STEP_SUMMARY`, JSON schema validation, `if: always()` artifact upload on threshold failure, and `--explain` graceful fallback) are continuously verified on GitHub-hosted runners in [`.github/workflows/verify-pr-risk-ci.yml`](.github/workflows/verify-pr-risk-ci.yml).
 
-See the [GitLab CI guide](docs/gitlab-ci.md) for merge request pipelines with Markdown and JSON artifacts, CI fail thresholds, and Docker runner requirements.
+See the [GitLab CI guide](docs/gitlab-ci.md) for merge request pipelines with Markdown and JSON artifacts, CI fail thresholds, and Docker runner requirements. GitLab CI examples are syntax- and behavior-verified in automated tests and CI; direct execution on GitLab.com hosted runners has not yet been performed.
 
-These examples have been validated locally; hosted CI execution remains unverified.
+See the [Security & Threat Model](docs/security.md) before enabling CI gates, `--run-checks`, or `--explain` on repositories that accept external PRs.
 
 ## Configuration
 
@@ -351,7 +418,56 @@ Weights and the source limit accept integers from 0 to 100. The effective thresh
 
 The policy applies to ordinary analysis and all report formats. With the example policy, `--ci --fail-on high` returns exit status `1` at a score of 60 or above. The CLI flag takes precedence over `[ci].fail_on`, which defaults to `never`. In CI pipelines, pass `--config-ref <trusted-base-ref>` or `--config <trusted-file>` so PR branches cannot alter their own risk gate by editing `.pr-risk.toml`.
 
-Build and test commands require `--run-checks` and a trusted checkout. Never use `--run-checks` in a GitHub Actions `pull_request_target` workflow for PR code.
+Build and test commands require `--run-checks` and a trusted checkout. Never use `--run-checks` in a GitHub Actions `pull_request_target` workflow for PR code. See [`docs/security.md`](docs/security.md) for the complete threat model.
+
+## Troubleshooting
+
+### Missing base ref or shallow clone errors in CI
+
+**Symptom:** `error: ... ambiguous argument 'origin/main'`, `unknown revision`, or `no merge base found between ...`.
+
+**Cause:** CI checkouts default to shallow clones (`fetch-depth: 1`) or do not fetch the target branch ref.
+
+**Fix:**
+- **GitHub Actions:** Set `fetch-depth: 0` on `actions/checkout@v4` and pass `--base "origin/$BASE_BRANCH"` (from `github.base_ref`).
+- **GitLab CI:** Set `GIT_DEPTH: "0"` and run `git fetch origin "+refs/heads/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME:refs/remotes/origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"`.
+
+### Distinguishing exit code `1` vs. exit code `2` in CI
+
+- **Exit code `0`:** Analysis succeeded and the risk level did not meet the `--ci` fail threshold.
+- **Exit code `1`:** Either `--ci` risk threshold was reached (`medium` or `high`), **or** a handled Git, configuration, or runner validation error occurred (which writes `error: ...` to `stderr` without a traceback). Check `stderr` and any uploaded JSON report to distinguish a risk gate failure from a setup error.
+- **Exit code `2`:** CLI argument validation error (for example `--fail-on` without `--ci`, `--head` without `--diff-mode merge-base`, `--config` combined with `--config-ref`, or an invalid `--executor` value).
+
+### Configuration validation errors (`pr-risk config validate`)
+
+**Symptom:** `Config INVALID (...)` or `error: Unknown policy setting ...` / `policy.thresholds must satisfy 1 <= medium < high <= 100`.
+
+**Fix:**
+- Run `pr-risk config validate --repo .` (or `--config-ref origin/main`) to list all schema/type errors in one pass.
+- If no `.pr-risk.toml` exists yet, run `pr-risk init --repo .` to generate a valid starter file. Note that `pr-risk analyze` falls back to built-in defaults when `.pr-risk.toml` is absent, whereas `pr-risk config validate` explicitly requires a config file at the selected source.
+- Ensure `[policy.weights]` and `[policy.limits]` use integers `0`–`100` (not booleans, floats, or strings) and `[policy.thresholds]` satisfies `1 <= medium < high <= 100`.
+
+### `--run-checks` refuses to run or Docker checks fail
+
+**Symptom:**
+- `error: cannot run checks: checked-out HEAD (...) does not match analyzed head (...)` or `cannot run checks in merge-base mode: checkout has uncommitted tracked changes`: In `merge-base` mode, `--run-checks` verifies that the checked-out working tree matches the analyzed `--head` commit cleanly. Check out that commit and ensure no tracked files are modified before running checks.
+- `error: docker config is required when execution.executor is docker` or `docker.image is required`: Set `[docker] image = "..."` in `.pr-risk.toml`. CLI `--executor docker` overrides the executor but does not supply an image.
+- Docker daemon unreachable or missing executable: Run `pr-risk doctor --repo .` to check Docker CLI and daemon availability. Remember that a missing Docker executable during `--run-checks` is recorded as a failed command (exit code `127`) in execution evidence rather than crashing the CLI.
+
+### `--explain` reports `status: unavailable`
+
+**Symptom:** Reports include an `AI Evidence Summary (Advisory)` section with `unavailable (<error_type>)`.
+
+**Fix:**
+- Run `pr-risk doctor --repo .` to inspect optional LLM readiness safely (never prints API keys).
+- Install the optional `[llm]` extra (`pip install -e ".[llm]"` or `"pr-risk[llm] @ ..."`).
+- Ensure `PR_RISK_LLM_API_KEY` is set. `OPENAI_API_KEY` is used as a fallback **only** for `PR_RISK_LLM_PROVIDER=openai` with the exact default endpoint `https://api.openai.com/v1`; custom endpoints require `PR_RISK_LLM_API_KEY` and `https://` (or loopback `http://`).
+- On GitHub Actions `pull_request` events from forks, repository secrets are withheld by design—`unavailable (configuration)` is expected and deterministic scoring/CI status remain completely unaffected. Do **not** switch to `pull_request_target` to work around missing fork secrets.
+- For `timeout` or `response` errors, try raising `PR_RISK_LLM_TIMEOUT` (up to `120` seconds) or verifying the endpoint supports OpenAI-compatible `/chat/completions` JSON output.
+
+### Garbled or replaced Unicode characters on Windows terminals
+
+`pr-risk` strips terminal control/BiDi sequences and replaces characters unencodable by narrow console encodings (such as `cp1252`) so reports never crash on Unicode filenames. To display full UTF-8 symbols in Windows terminals, set `PYTHONUTF8=1` or use a UTF-8 console code page (`chcp 65001`).
 
 ## Text Output
 

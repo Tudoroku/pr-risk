@@ -3,6 +3,16 @@
 `pr-risk` produces deterministic reports in GitLab merge request pipelines.
 It is a CLI tool, not a GitLab App. It does not post MR comments automatically.
 
+> **Verification status:** All YAML snippets, CLI invocations, and JSON report
+> contracts in this guide are syntax- and behavior-verified in automated tests
+> and CI. Direct end-to-end execution on GitLab.com hosted runners has not yet
+> been performed; test in a non-blocking MR job before enforcing `--ci --fail-on`.
+>
+> **Security:** Before enabling `--run-checks`, `--explain`, or fork MR
+> pipelines, review the [Security & Threat Model](security.md) for fork
+> isolation, trusted `--config-ref` enforcement, Docker runner exposure, and
+> untrusted content rendering defenses.
+
 ## Basic merge request job
 
 Add this job to `.gitlab-ci.yml` in the C++/CMake repository being analyzed:
@@ -71,6 +81,12 @@ since the branch diverged from the target branch, and `--config-ref` loads
 risk gate. Local analysis continues to default to `--diff-mode working-tree`
 (`git diff BASE`).
 
+To diagnose runner prerequisites or validate a committed `.pr-risk.toml` from
+the target branch, you can also run `pr-risk doctor --repo .` and
+`pr-risk config validate --repo . --config-ref "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"`.
+To generate a starter `.pr-risk.toml` locally without executing commands, run
+`pr-risk init --repo .`.
+
 The Markdown report is saved as `pr-risk.md` for download and includes the
 deterministic risk score (and `uncapped_score` when capped), recommendation,
 reasons, structured `Evidence` table, changed files, diff stats, and patch
@@ -125,6 +141,10 @@ if this job should gate CI. `artifacts: when: always` uploads an existing
 report after a threshold failure, although GitLab excludes jobs that time out
 from this guarantee. An artifact cannot contain a valid report if analysis
 failed before producing one; redirection alone can leave an empty file.
+
+The emitted JSON conforms to the versioned v1.0 contract
+(`schema_version: "1.0"`) defined in
+[`docs/schemas/report-v1.schema.json`](schemas/report-v1.schema.json).
 
 `--ci` applies a failure threshold to the final risk level. It keeps the
 selected output format (text by default) and does not run build/test commands.
@@ -256,7 +276,9 @@ Docker does not make untrusted code safe. The repository mount is writable;
 privileged runners and Docker socket access can expose the runner host.
 Review MR-controlled CI configuration before running a fork pipeline in the
 parent project, where it can use parent-project resources. Restrict runner
-and secret access according to your project's trust policy.
+and secret access according to your project's trust policy. See the full
+[Security & Threat Model](security.md) for detailed threat boundaries and
+report-rendering defenses.
 
 Current limitations:
 
@@ -268,6 +290,8 @@ Current limitations:
 
 ## Official references
 
+- [pr-risk Security & Threat Model](security.md)
+- [pr-risk v1.0 JSON Report Schema](schemas/report-v1.schema.json)
 - [Merge request pipelines and fork security](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/)
 - [MR target branch variables](https://docs.gitlab.com/ci/variables/predefined_variables/)
 - [Runner Git history configuration](https://docs.gitlab.com/ci/runners/configure_runners/#shallow-cloning)

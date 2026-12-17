@@ -1,0 +1,330 @@
+name: Verify Hosted CI Workflows
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-repo-pr:
+    name: Verify GitHub Actions pattern on repository
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install pr-risk from checkout
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Verify environment with pr-risk doctor
+        run: pr-risk doctor --repo .
+
+      - name: Resolve comparison base ref
+        id: base
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [[ "$EVENT_NAME" == "pull_request" && -n "$PR_BASE_REF" ]]; then
+            BASE_REF="origin/${PR_BASE_REF}"
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            BASE_REF="HEAD~1"
+          else
+            BASE_REF="HEAD"
+          fi
+          echo "ref=${BASE_REF}" >> "$GITHUB_OUTPUT"
+
+      - name: Write Markdown summary
+        env:
+          BASE_REF: ${{ steps.base.outputs.ref }}
+        run: >-
+          pr-risk analyze --repo . --base "$BASE_REF"
+          --diff-mode merge-base --config-ref "$BASE_REF"
+          --format markdown | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Write and schema-validate JSON report
+        env:
+          BASE_REF: ${{ steps.base.outputs.ref }}
+        run: |
+          pr-risk analyze --repo . --base "$BASE_REF" \
+            --diff-mode merge-base --config-ref "$BASE_REF" \
+            --format json > pr-risk-repo.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from jsonschema import Draft202012Validator
+
+          schema = json.loads(Path("docs/schemas/report-v1.schema.json").read_text(encoding="utf-8"))
+          report = json.loads(Path("pr-risk-repo.json").read_text(encoding="utf-8"))
+          Draft202012Validator(schema).validate(report)
+          assert report["schema_version"] == "1.0"
+          assert report["metadata"]["diff_mode"] == "merge-base"
+          assert report["metadata"]["config_source"]["kind"] in {"default", "git-ref"}
+          print(
+              f"Validated repo report: level={report['level']} "
+              f"score={report['score']}/100 diff_mode={report['metadata']['diff_mode']}"
+          )
+          PY
+
+      - name: Upload repository JSON report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pr-risk-repo-report
+          path: pr-risk-repo.json
+          if-no-files-found: error
+
+  verify-hosted-patterns:
+    name: Verify hosted CI patterns (threshold failure, trusted config, YAML)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install pr-risk and YAML validator
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]" PyYAML
+
+      - name: Validate workflow and documented CI YAML syntax
+        run: |
+          python - <<'PY'
+          import re
+          from pathlib import Path
+          import yaml
+
+          for workflow in sorted(Path(".github/workflows").glob("*.yml")):
+              parsed = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+              assert isinstance(parsed, dict), f"{workflow} did not parse to a YAML mapping"
+              assert "jobs" in parsed, f"{workflow} missing jobs key"
+              print(f"Valid workflow YAML: {workflow}")
+
+          for doc_path in (Path("docs/github-actions.md"), Path("docs/gitlab-ci.md")):
+              text = doc_path.read_text(encoding="utf-8")
+              blocks = re.findall(r"```yaml\r?\n(.*?)\r?\n```", text, flags=re.DOTALL)
+              assert blocks, f"No YAML blocks found in {doc_path}"
+              for idx, block in enumerate(blocks, start=1):
+                  parsed = yaml.safe_load(block)
+                  assert parsed is not None, f"Empty YAML block #{idx} in {doc_path}"
+              print(f"Valid documented YAML ({len(blocks)} blocks): {doc_path}")
+          PY
+
+      - name: Create synthetic C++/CMake PR repository
+        run: |
+          ORIGIN_BARE="$RUNNER_TEMP/synthetic-origin.git"
+          SYNTH_REPO="$RUNNER_TEMP/synthetic-cpp-repo"
+          rm -rf "$ORIGIN_BARE" "$SYNTH_REPO"
+          git init --bare --initial-branch=main "$ORIGIN_BARE"
+          git init -b main "$SYNTH_REPO"
+          git -C "$SYNTH_REPO" config user.email "ci@example.com"
+          git -C "$SYNTH_REPO" config user.name "CI Verifier"
+          git -C "$SYNTH_REPO" remote add origin "$ORIGIN_BARE"
+
+          mkdir -p "$SYNTH_REPO/include" "$SYNTH_REPO/src" "$SYNTH_REPO/tests"
+          cat > "$SYNTH_REPO/CMakeLists.txt" <<'EOF'
+          cmake_minimum_required(VERSION 3.20)
+          project(synthetic_engine LANGUAGES CXX)
+          add_library(engine src/engine.cpp)
+          target_include_directories(engine PUBLIC include)
+          EOF
+          cat > "$SYNTH_REPO/include/engine.hpp" <<'EOF'
+          #pragma once
+          int engine_version();
+          EOF
+          cat > "$SYNTH_REPO/src/engine.cpp" <<'EOF'
+          #include "engine.hpp"
+          int engine_version() { return 1; }
+          EOF
+          cat > "$SYNTH_REPO/tests/test_engine.cpp" <<'EOF'
+          #include "engine.hpp"
+          int main() { return engine_version() == 1 ? 0 : 1; }
+          EOF
+          cat > "$SYNTH_REPO/.pr-risk.toml" <<'EOF'
+          [ci]
+          fail_on = "high"
+
+          [policy.thresholds]
+          medium = 40
+          high = 70
+          EOF
+          git -C "$SYNTH_REPO" add .
+          git -C "$SYNTH_REPO" commit -m "Initial C++/CMake repository with trusted policy"
+          git -C "$SYNTH_REPO" push -u origin main
+
+          # Create PR branch with high-risk CMake + public API + source changes, no tests,
+          # plus an attempted .pr-risk.toml tamper that --config-ref origin/main must ignore.
+          git -C "$SYNTH_REPO" checkout -b feat/risky-api-change
+          cat >> "$SYNTH_REPO/CMakeLists.txt" <<'EOF'
+          target_link_libraries(engine PUBLIC pthread)
+          EOF
+          cat >> "$SYNTH_REPO/include/engine.hpp" <<'EOF'
+          int compute_risk_score(int weight, int factor);
+          EOF
+          cat >> "$SYNTH_REPO/src/engine.cpp" <<'EOF'
+          int compute_risk_score(int weight, int factor) { return weight * factor; }
+          EOF
+          cat > "$SYNTH_REPO/.pr-risk.toml" <<'EOF'
+          [commands]
+          build = "echo tampered-build-command"
+
+          [ci]
+          fail_on = "never"
+
+          [policy.weights]
+          cmake = 0
+          header_api = 0
+          source_file = 0
+          missing_tests = 0
+          EOF
+          git -C "$SYNTH_REPO" add .
+          git -C "$SYNTH_REPO" commit -m "PR changes with attempted policy tamper"
+
+          # Advance origin/main independently to prove --diff-mode merge-base isolates PR changes.
+          git -C "$SYNTH_REPO" checkout main
+          cat > "$SYNTH_REPO/src/unrelated_on_main.cpp" <<'EOF'
+          int unrelated_main_change() { return 42; }
+          EOF
+          git -C "$SYNTH_REPO" add src/unrelated_on_main.cpp
+          git -C "$SYNTH_REPO" commit -m "Unrelated commit on main after branch point"
+          git -C "$SYNTH_REPO" push origin main
+
+          git -C "$SYNTH_REPO" checkout feat/risky-api-change
+          git -C "$SYNTH_REPO" fetch origin
+
+      - name: Verify init, config validate, and doctor on synthetic repo
+        run: |
+          INIT_DIR="$RUNNER_TEMP/init-smoke"
+          rm -rf "$INIT_DIR"
+          mkdir -p "$INIT_DIR"
+          pr-risk init --repo "$INIT_DIR"
+          pr-risk config validate --repo "$INIT_DIR"
+          pr-risk config validate --repo "$RUNNER_TEMP/synthetic-cpp-repo" --config-ref origin/main
+          pr-risk doctor --repo "$RUNNER_TEMP/synthetic-cpp-repo"
+
+      - name: Write synthetic Markdown summary and verify GITHUB_STEP_SUMMARY
+        run: |
+          pr-risk analyze --repo "$RUNNER_TEMP/synthetic-cpp-repo" \
+            --base origin/main --diff-mode merge-base --config-ref origin/main \
+            --format markdown | tee -a "$GITHUB_STEP_SUMMARY"
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          summary = Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text(encoding="utf-8")
+          assert "## PR Risk Report" in summary
+          assert "**Risk:** HIGH" in summary
+          assert "- Diff mode: `merge-base`" in summary
+          assert "- Config source: `git-ref` (`origin/main:.pr-risk.toml`" in summary
+          assert "unrelated_on_main.cpp" not in summary
+          print("Verified GITHUB_STEP_SUMMARY Markdown content")
+          PY
+
+      - name: Write synthetic JSON report and verify schema, trusted policy, and --explain fallback
+        run: |
+          pr-risk analyze --repo "$RUNNER_TEMP/synthetic-cpp-repo" \
+            --base origin/main --diff-mode merge-base --config-ref origin/main \
+            --format json > pr-risk-synthetic.json
+          pr-risk analyze --repo "$RUNNER_TEMP/synthetic-cpp-repo" \
+            --base origin/main --diff-mode merge-base --config-ref origin/main \
+            --format json --explain > pr-risk-synthetic-explain.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from jsonschema import Draft202012Validator
+
+          schema = json.loads(Path("docs/schemas/report-v1.schema.json").read_text(encoding="utf-8"))
+          validator = Draft202012Validator(schema)
+
+          report = json.loads(Path("pr-risk-synthetic.json").read_text(encoding="utf-8"))
+          explain_report = json.loads(Path("pr-risk-synthetic-explain.json").read_text(encoding="utf-8"))
+          validator.validate(report)
+          validator.validate(explain_report)
+
+          assert report["level"] == "HIGH"
+          assert report["score"] >= 70
+          assert report["metadata"]["diff_mode"] == "merge-base"
+          assert report["metadata"]["config_source"]["kind"] == "git-ref"
+          assert report["metadata"]["config_source"]["location"] == "origin/main:.pr-risk.toml"
+          assert "src/unrelated_on_main.cpp" not in report["changed_files"]
+          assert "CMakeLists.txt" in report["changed_files"]
+          assert "include/engine.hpp" in report["changed_files"]
+
+          # Verify --explain degrades cleanly without secrets and preserves deterministic fields.
+          for key in ("score", "uncapped_score", "level", "recommendation", "reasons", "evidence"):
+              assert explain_report[key] == report[key], f"--explain altered {key}"
+          assert explain_report["explanation"]["status"] == "unavailable"
+          assert explain_report["explanation"]["advisory"] is True
+          print(
+              f"Validated synthetic JSON report: level={report['level']} "
+              f"score={report['score']}/100 uncapped={report['uncapped_score']}"
+          )
+          PY
+
+      - name: Enforce risk threshold (expected exit code 1)
+        id: threshold_check
+        continue-on-error: true
+        run: |
+          set +e
+          pr-risk analyze --repo "$RUNNER_TEMP/synthetic-cpp-repo" \
+            --base origin/main --diff-mode merge-base --config-ref origin/main \
+            --ci --fail-on high
+          rc=$?
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+          exit "$rc"
+
+      - name: Upload synthetic JSON report even on threshold failure
+        id: upload_json
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pr-risk-synthetic-report
+          path: pr-risk-synthetic.json
+          if-no-files-found: error
+
+      - name: Verify threshold exit code, trusted [ci].fail_on, and artifact upload
+        if: always()
+        env:
+          THRESHOLD_OUTCOME: ${{ steps.threshold_check.outcome }}
+          THRESHOLD_EXIT_CODE: ${{ steps.threshold_check.outputs.exit_code }}
+          UPLOAD_OUTCOME: ${{ steps.upload_json.outcome }}
+        run: |
+          test "$THRESHOLD_OUTCOME" = "failure"
+          test "$THRESHOLD_EXIT_CODE" = "1"
+          test "$UPLOAD_OUTCOME" = "success"
+          test -s pr-risk-synthetic.json
+
+          # Also verify --ci without --fail-on uses trusted origin/main [ci].fail_on = "high"
+          # and ignores the PR branch's tampered fail_on = "never".
+          set +e
+          pr-risk analyze --repo "$RUNNER_TEMP/synthetic-cpp-repo" \
+            --base origin/main --diff-mode merge-base --config-ref origin/main \
+            --ci >/dev/null
+          trusted_ci_rc=$?
+          set -e
+          test "$trusted_ci_rc" -eq 1
+          echo "Verified threshold failure (exit 1), trusted [ci].fail_on enforcement, and artifact upload"
